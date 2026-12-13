@@ -110,7 +110,7 @@ def main() -> i64:
 
 ## 6. Roadmap
 
-- **v0.1 (Current)**: Indentation-aware lexer, recursive-descent/Pratt parser, type checker + ownership/borrow checker, `Option`/`Result`/`String` runtime, C99 codegen + `gcc` driver.
+- **v0.1**: Indentation-aware lexer, recursive-descent/Pratt parser, type checker + ownership/borrow checker, `Option`/`Result`/`String` runtime, C99 codegen + `gcc` driver.
 - **v0.2**: `impl` blocks & `self`/`&self`/`&mut self` methods, user-defined generics & traits/protocols, slices `&[T]` and `Vec[T]`.
-- **v0.3**: `unsafe:` blocks, raw pointers `*T` / `*mut T`, `extern "C"` FFI, module system (`import`), and `krypt.toml` build tool.
+- **v0.3(Current)**: `unsafe:` blocks, raw pointers `*T` / `*mut T`, `extern "C"` FFI, module system (`import`), and `krypt.toml` build tool.
 - **v0.4**: Optional Cranelift/LLVM native backend alongside C99 output.
