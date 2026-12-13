@@ -4,28 +4,51 @@ A systems programming language inspired by **Rust** (ownership, simplified borro
 
 ## Install `kryptc`
 
-### Option A: From Git (requires Rust + `gcc`)
+### Option A: Download Prebuilt Binary (Recommended — Only `gcc` Required)
+
+1. Ensure **`gcc`** is installed (used by `kryptc` as its C99 native backend):
+   - **Ubuntu / Debian / WSL:** `sudo apt install gcc`
+   - **macOS:** `xcode-select --install`
+   - **Windows:** install MinGW `gcc` (or use WSL)
+
+2. Download the archive for your OS from the [**v0.2.0 Release**](https://github.com/syedaakibhossain-prog/KRYPT/releases/tag/v0.2.0):
+   - **Linux (`x86_64`):** `kryptc-linux-x86_64.tar.gz`
+   - **macOS (`arm64`):** `kryptc-macos-arm64.tar.gz`
+   - **Windows (`x86_64`):** `kryptc-windows-x86_64.zip`
+
+3. Extract and add to your `PATH`:
+
+   **Linux / macOS:**
+   ```bash
+   mkdir -p ~/.local/bin
+   tar -xzf kryptc-*.tar.gz -C ~/.local/bin
+   kryptc --help
+   ```
+
+   **Windows (PowerShell):**
+   ```powershell
+   Expand-Archive .\kryptc-windows-x86_64.zip -DestinationPath "$env:LOCALAPPDATA\kryptc"
+   # Add "$env:LOCALAPPDATA\kryptc" to your User PATH, then verify:
+   kryptc.exe --help
+   ```
+
+### Option B: Install via Cargo (Requires Rust + `gcc`)
 
 ```bash
-cargo install --git https://github.com/syedaakibhossain-prog/KRYPT.git
+cargo install --git https://github.com/syedaakibhossain-prog/KRYPT.git --tag v0.2.0
 ```
 
 Or from a local clone:
 
 ```bash
+git clone https://github.com/syedaakibhossain-prog/KRYPT.git
+cd KRYPT
 cargo install --path .
 ```
-
-### Option B: Prebuilt Releases (requires `gcc` only)
-
-Tagging a release (e.g., `git tag v0.2.0 && git push --tags`) triggers [`.github/workflows/release.yml`](.github/workflows/release.yml) to publish prebuilt `kryptc` binaries for Linux (`x86_64`), macOS (`arm64`), and Windows (`x86_64`) on GitHub Releases.
 
 ## Quickstart
 
 ```bash
-# Run the compiler test suite
-cargo test
-
 # Create a new Krypt project with krypt.toml
 kryptc init my_app
 cd my_app
@@ -34,11 +57,11 @@ kryptc run
 # Check, emit C99, build, or run a standalone file
 kryptc check examples/v02_showcase.kr
 kryptc emit-c examples/v02_showcase.kr
+kryptc build examples/v02_showcase.kr -o showcase
 kryptc run examples/v02_showcase.kr
 
-# Run a multi-file krypt.toml project
-cd examples/modules_demo
-cargo run --manifest-path ../../Cargo.toml -- run
+# Run the compiler test suite (from repo root)
+cargo test
 ```
 
 ## Editor Support (VS Code)

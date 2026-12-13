@@ -65,9 +65,46 @@ Krypt is an **Ahead-of-Time (AOT)** compiled language. Unlike Python, there is n
 
 ## 2. Installation & CLI Usage
 
-Build `kryptc` with Cargo (requires `rustc`/`cargo` and `gcc` in your `PATH`):
+### Prerequisites
+
+`kryptc` compiles Krypt programs to C99 and invokes **`gcc`** to produce native executables. Make sure `gcc` is available in your `PATH`:
+
+- **Ubuntu / Debian / WSL:** `sudo apt install gcc`
+- **macOS:** `xcode-select --install`
+- **Windows:** install MinGW `gcc` (or use WSL)
+
+### Option A: Prebuilt Binary (No Rust Required)
+
+Download the latest release archive from [GitHub Releases (`v0.2.0`)](https://github.com/syedaakibhossain-prog/KRYPT/releases/tag/v0.2.0):
+
+| Platform | Archive |
+|----------|---------|
+| Linux (`x86_64`) | `kryptc-linux-x86_64.tar.gz` |
+| macOS (`arm64`) | `kryptc-macos-arm64.tar.gz` |
+| Windows (`x86_64`) | `kryptc-windows-x86_64.zip` |
+
+Extract the binary into a directory on your `PATH`:
 
 ```bash
+# Linux / macOS
+mkdir -p ~/.local/bin
+tar -xzf kryptc-*.tar.gz -C ~/.local/bin
+kryptc --help
+```
+
+```powershell
+# Windows (PowerShell) — then add $env:LOCALAPPDATA\kryptc to your User PATH
+Expand-Archive .\kryptc-windows-x86_64.zip -DestinationPath "$env:LOCALAPPDATA\kryptc"
+kryptc.exe --help
+```
+
+### Option B: Install from Source with Cargo
+
+```bash
+# Install directly from GitHub
+cargo install --git https://github.com/syedaakibhossain-prog/KRYPT.git --tag v0.2.0
+
+# Or build from a local clone
 cargo build --release
 ```
 
@@ -81,10 +118,10 @@ cargo build --release
 | `kryptc build [file.kr] [-o out]` | Compiles to a native executable via `gcc` (linking `krypt.toml` libs/flags) |
 | `kryptc run [file.kr]` | Compiles to a temporary native binary and runs it immediately |
 
-During development you can also invoke commands directly through Cargo:
+During compiler development you can also invoke commands directly through Cargo:
 
 ```bash
-cargo run -- run examples/hello.kr
+cargo run -- run examples/v02_showcase.kr
 cargo run -- check examples/ownership.kr
 cargo run -- emit-c examples/shapes.kr -o shapes.c
 ```
