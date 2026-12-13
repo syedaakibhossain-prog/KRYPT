@@ -1,0 +1,29 @@
+import std.fs
+import std.io
+import std.env
+
+def inspect_file(path: str) -> Result[(), str]:
+    if not std.fs.exists(path):
+        std.io.eprintln("File not found: {}", path)
+        return Err("missing input file")
+
+    let contents = std.fs.read_to_string(path)?
+    println("Read '{}' ({} bytes)", path, contents.len())
+    return Ok(())
+
+def main() -> Result[(), str]:
+    let args = std.env.args()
+    println("Executable: {}", args.at(0))
+
+    if args.len() >= 2:
+        inspect_file(args.at(1).as_str())?
+    else:
+        inspect_file("examples/hello.kr")?
+
+    match std.env.var("USER"):
+        case Some(u):
+            println("Running as user: {}", u)
+        case None:
+            println("Running (USER env var not set)")
+
+    return Ok(())

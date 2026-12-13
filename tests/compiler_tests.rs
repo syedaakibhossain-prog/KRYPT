@@ -375,3 +375,138 @@ cc_flags = ["-O3", "-Wall"]
     assert_eq!(m.libs, vec!["m", "pthread"]);
     assert_eq!(m.cc_flags, vec!["-O3", "-Wall"]);
 }
+
+#[test]
+fn compiles_try_operator_on_result_and_option() {
+    let src = r#"
+def parse_pos(n: i64) -> Result[i64, str]:
+    if n <= 0:
+        return Err("must be positive")
+    return Ok(n)
+
+def check_unit(ok: bool) -> Result[(), str]:
+    if not ok:
+        return Err("failed check")
+    return Ok(())
+
+def add_positive(a: i64, b: i64) -> Result[i64, str]:
+    check_unit(true)?
+    let x = parse_pos(a)?
+    let y = parse_pos(b)?
+    return Ok(x + y)
+
+def half_even(n: i64) -> Option[i64]:
+    if n % 2 != 0:
+        return None
+    return Some(n / 2)
+
+def quarter(n: i64) -> Option[i64]:
+    let h = half_even(n)?
+    let q = half_even(h)?
+    return Some(q)
+
+def main() -> Result[(), str]:
+    let sum = add_positive(3, 4)?
+    assert(sum == 7, "sum == 7")
+    match quarter(12):
+        case Some(v):
+            assert(v == 3, "quarter == 3")
+        case None:
+            return Err("unexpected none")
+    return Ok(())
+"#;
+    let c = compile_to_c(src).expect("should compile ? on Result and Option");
+    assert!(c.contains("is_ok"));
+    assert!(c.contains("is_some"));
+}
+
+#[test]
+fn rejects_try_operator_in_incompatible_return() {
+    let src = r#"
+def fail_fast() -> Result[i64, str]:
+    return Err("boom")
+
+def main():
+    let _x = fail_fast()?
+"#;
+    let err = check_source(src).expect_err("expected ? return type error");
+    assert!(
+        err.message.contains("'?'"),
+        "unexpected error: {}",
+        err.message
+    );
+}
+
+#[test]
+fn rejects_try_operator_with_mismatched_error_type() {
+    let src = r#"
+def fail_int() -> Result[i64, i64]:
+    return Err(404)
+
+def caller() -> Result[i64, str]:
+    let v = fail_int()?
+    return Ok(v)
+
+def main():
+    return
+"#;
+    let err = check_source(src).expect_err("expected ? error type mismatch");
+    assert!(
+        err.message.contains("incompatible error type"),
+        "unexpected error: {}",
+        err.message
+    );
+}
+
+#[test]
+fn compiles_std_fs_io_env() {
+    let src = r#"
+import std.fs
+import std.io
+import std.env
+
+def main() -> Result[(), str]:
+    let args = std.env.args()
+    if args.len() > 0:
+        println("prog = {}", args.at(0))
+
+    match std.env.var("PATH"):
+        case Some(val):
+            println("PATH len = {}", val.len())
+        case None:
+            std.io.eprintln("PATH not set")
+
+    if std.fs.exists("Cargo.toml"):
+        let text = std.fs.read_to_string("Cargo.toml")?
+        println("bytes = {}", text.len())
+
+    std.fs.write_file("out.txt", "hello krypt")?
+    let line = std.io.read_line()?
+    println("line = {}", line)
+    return Ok(())
+"#;
+    let c = compile_to_c(src).expect("should compile std.fs, std.io, std.env");
+    assert!(c.contains("krypt_fs_read_to_string"));
+    assert!(c.contains("krypt_fs_write_file"));
+    assert!(c.contains("krypt_fs_exists"));
+    assert!(c.contains("krypt_io_read_line"));
+    assert!(c.contains("krypt_env_args"));
+    assert!(c.contains("krypt_env_var"));
+    assert!(c.contains("fprintf(stderr"));
+}
+
+#[test]
+fn rejects_unimported_std_module() {
+    let src = r#"
+def main():
+    if std.fs.exists("Cargo.toml"):
+        println("exists")
+"#;
+    let err = check_source(src).expect_err("expected missing std.fs import error");
+    assert!(
+        err.message.contains("not imported"),
+        "unexpected error: {}",
+        err.message
+    );
+}
+

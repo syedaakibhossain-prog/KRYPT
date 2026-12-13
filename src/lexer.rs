@@ -439,6 +439,7 @@ impl<'a> Lexer<'a> {
         let kind = match b {
             b':' => TokenKind::Colon,
             b',' => TokenKind::Comma,
+            b'?' => TokenKind::Question,
             b'(' => {
                 self.paren_depth += 1;
                 TokenKind::LParen

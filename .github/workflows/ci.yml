@@ -31,4 +31,5 @@ jobs:
           cargo run -- run examples/ownership.kr
           cargo run -- run examples/shapes.kr
           cargo run -- run examples/v02_showcase.kr
+          cargo run -- run examples/file_tool.kr
           (cd examples/modules_demo && cargo run --manifest-path ../../Cargo.toml -- run)

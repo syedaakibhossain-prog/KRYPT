@@ -1,4 +1,4 @@
-# The Krypt Programming Language — Official Documentation (v0.2)
+# The Krypt Programming Language — Official Documentation (v0.3)
 
 Welcome to **Krypt** (`.kr`) — a statically typed, compiled systems programming language that pairs **Python's clean, indentation-based syntax** with **Rust's ownership, simplified borrowing, algebraic data types, and zero-garbage-collector memory safety**.
 
@@ -25,7 +25,8 @@ Welcome to **Krypt** (`.kr`) — a statically typed, compiled systems programmin
 17. [Traits & Generics](#17-traits--generics)
 18. [Low-Level Systems & C FFI (`unsafe`, Raw Pointers, `extern "C"`)](#18-low-level-systems--c-ffi-unsafe-raw-pointers-extern-c)
 19. [Modules & `krypt.toml` Projects](#19-modules--krypttoml-projects)
-20. [Complete Examples & Roadmap](#20-complete-examples--roadmap)
+20. [Core Standard Library (`std.fs`, `std.io`, `std.env`) & `?` Operator](#20-core-standard-library-stdfs-stdio-stdenv---operator)
+21. [Complete Examples & Roadmap](#21-complete-examples--roadmap)
 
 ---
 
@@ -152,7 +153,7 @@ Hello, Krypt!
 ### Entry Point Rules
 
 - Every runnable executable must define a `main` function with no parameters.
-- `main` may return `()` (implicit when `-> Type` is omitted), `i32`, or `i64`:
+- `main` may return `()` (implicit when `-> Type` is omitted), `i32`, `i64`, or `Result[()/i32/i64, str/String]` (which prints `Error: ...` to `stderr` and exits with status `1` on `Err`):
 
 ```krypt
 def main() -> i64:
@@ -636,6 +637,7 @@ nums.push(40)
 nums[0] = 5               # Bounds-checked indexing
 let last = nums.pop()     # Returns Option[i64]
 let maybe = nums.get(2)   # Returns Option[i64]
+let borrowed = nums.at(1) # Bounds-checked &T borrow (works for non-Copy elements too)
 ```
 
 `Vec[T]` is owned and automatically frees its elements and buffer at scope exit.
@@ -750,7 +752,51 @@ Inside a project directory, run `kryptc check`, `kryptc build`, or `kryptc run` 
 
 ---
 
-## 20. Complete Examples & Roadmap
+## 20. Core Standard Library (`std.fs`, `std.io`, `std.env`) & `?` Operator
+
+### The `?` Error Propagation Operator
+
+Use `?` on `Result[T, E]` or `Option[T]` inside a function returning a compatible `Result` or `Option` to unwrap the success value or return early on `Err` / `None`:
+
+```krypt
+import std.fs
+
+def load_config(path: str) -> Result[i64, str]:
+    let text = std.fs.read_to_string(path)?
+    return Ok(text.len())
+
+def main() -> Result[(), str]:
+    let bytes = load_config("krypt.toml")?
+    println("Config bytes = {}", bytes)
+    return Ok(())
+```
+
+### `std.fs` (Filesystem)
+
+| Function | Signature | Description |
+|----------|-----------|-------------|
+| `std.fs.read_to_string(path)` | `(str \| &String) -> Result[String, str]` | Reads a file into an owned `String` |
+| `std.fs.write_file(path, content)` | `(str \| &String, str \| &String) -> Result[(), str]` | Writes text to a file (creating or overwriting) |
+| `std.fs.exists(path)` | `(str \| &String) -> bool` | Checks if a file exists and is readable |
+
+### `std.io` (Standard Input & Error Output)
+
+| Function | Signature | Description |
+|----------|-----------|-------------|
+| `std.io.read_line()` | `() -> Result[String, str]` | Reads a line from `stdin` (strips trailing `\n`/`\r\n`) |
+| `std.io.eprintln(...)` | `(...) -> ()` | Prints formatted output with `{}` placeholders to `stderr` + newline |
+| `std.io.eprint(...)` | `(...) -> ()` | Prints formatted output to `stderr` without a newline |
+
+### `std.env` (Process Arguments & Environment)
+
+| Function | Signature | Description |
+|----------|-----------|-------------|
+| `std.env.args()` | `() -> Vec[String]` | Returns command-line arguments (`args.at(0)` is the executable) |
+| `std.env.var(name)` | `(str \| &String) -> Option[String]` | Reads an environment variable if present |
+
+---
+
+## 21. Complete Examples & Roadmap
 
 ### Complete Example: Ownership, Borrowing & ADTs
 
@@ -792,9 +838,10 @@ Look at the other runnable examples in [`examples/`](examples/):
 - [`examples/ownership.kr`](examples/ownership.kr) — `String`, `&String`, `&mut String`, `.clone()`, move semantics
 - [`examples/shapes.kr`](examples/shapes.kr) — `struct`, `enum`, `Result[f64, str]`, pattern destructuring
 - [`examples/v02_showcase.kr`](examples/v02_showcase.kr) — Methods/`impl`, traits, generics, `Vec`, slices, `Box`, `unsafe` & C FFI
+- [`examples/file_tool.kr`](examples/file_tool.kr) — `std.fs`, `std.io`, `std.env`, `?` error propagation, and `Result` `main()`
 - [`examples/modules_demo/`](examples/modules_demo/) — Multi-file `import` + `krypt.toml` project
 
-### Planned Roadmap (Beyond v0.2)
+### Planned Roadmap (Beyond v0.3)
 
-- **v0.3**: Closures & lambdas, trait objects (`dyn Trait`), `?` error propagation operator, and standard library modules (`std.io`, `std.fs`).
+- **v0.3+**: Closures & lambdas, `kryptc test` runner, `kryptc fmt`, `HashMap[K, V]`, `dyn Trait`, and VS Code LSP (`kryptc lsp`).
 - **v0.4**: Direct native backend option (Cranelift / LLVM) alongside C99 output.

@@ -1308,6 +1308,14 @@ impl<'a> Parser<'a> {
                         };
                     }
                 }
+                TokenKind::Question => {
+                    let end = self.advance().span;
+                    let span = expr.span.merge(end);
+                    expr = Expr {
+                        kind: ExprKind::Try(Box::new(expr)),
+                        span,
+                    };
+                }
                 TokenKind::Dot => {
                     self.advance();
                     let (member, mspan) = self.expect_ident("field or method name")?;

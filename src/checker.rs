@@ -29,6 +29,7 @@ pub struct CheckedModule {
     pub fns: BTreeMap<String, FnSig>,
     pub extern_fns: Vec<ExternFnDecl>,
     pub mono_fns: Vec<MonoFn>,
+    pub std_modules: BTreeSet<String>,
     pub option_types: BTreeSet<Type>,
     pub result_types: BTreeSet<(Type, Type)>,
     pub vec_types: BTreeSet<Type>,
@@ -93,6 +94,7 @@ pub fn check_with_modules(
         method_templates: Vec::new(),
         mono_fns: Vec::new(),
         mono_fn_set: BTreeSet::new(),
+        std_modules: BTreeSet::new(),
         variant_to_enum: HashMap::new(),
         option_types: BTreeSet::new(),
         result_types: BTreeSet::new(),
@@ -121,6 +123,7 @@ pub fn check_with_modules(
         fns: checker.fns,
         extern_fns: checker.extern_fns,
         mono_fns: checker.mono_fns,
+        std_modules: checker.std_modules,
         option_types: checker.option_types,
         result_types: checker.result_types,
         vec_types: checker.vec_types,
@@ -143,6 +146,7 @@ struct Checker {
     method_templates: Vec<MethodTemplate>,
     mono_fns: Vec<MonoFn>,
     mono_fn_set: BTreeSet<String>,
+    std_modules: BTreeSet<String>,
     variant_to_enum: HashMap<String, String>,
     option_types: BTreeSet<Type>,
     result_types: BTreeSet<(Type, Type)>,
@@ -380,7 +384,22 @@ impl Checker {
                         });
                     }
                 }
-                Item::Import(_) | Item::Trait(_) | Item::Struct(_) => {}
+                Item::Import(imp) => {
+                    if imp.path.first().map(|s| s.as_str()) == Some("std") {
+                        match imp.path.get(1).map(|s| s.as_str()) {
+                            Some(m @ ("fs" | "io" | "env")) if imp.path.len() == 2 => {
+                                self.std_modules.insert(m.to_string());
+                            }
+                            _ => {
+                                return Err(Diagnostic::error(
+                                    format!("unknown standard library module '{}'", imp.path.join(".")),
+                                    imp.span,
+                                ));
+                            }
+                        }
+                    }
+                }
+                Item::Trait(_) | Item::Struct(_) => {}
             }
         }
 
@@ -407,14 +426,21 @@ impl Checker {
         if let Some(main_sig) = self.fns.get("main") {
             if !main_sig.params.is_empty() {
                 return Err(Diagnostic::error(
-                    "'main' function cannot take parameters in v0.2",
+                    "'main' function cannot take parameters in v0.3",
                     Span::default(),
                 ));
             }
-            if !matches!(main_sig.return_type, Type::Unit | Type::I64 | Type::I32) {
+            let valid_main_ret = matches!(main_sig.return_type, Type::Unit | Type::I64 | Type::I32)
+                || matches!(
+                    &main_sig.return_type,
+                    Type::Result(ok, err)
+                        if matches!(ok.as_ref(), Type::Unit | Type::I64 | Type::I32)
+                            && matches!(err.as_ref(), Type::Str | Type::OwnedString)
+                );
+            if !valid_main_ret {
                 return Err(Diagnostic::error(
                     format!(
-                        "'main' must return '()', 'i32', or 'i64', found '{}'",
+                        "'main' must return '()', 'i32', 'i64', or Result[()/i32/i64, str/String], found '{}'",
                         main_sig.return_type
                     ),
                     Span::default(),
@@ -2008,6 +2034,56 @@ impl Checker {
                     }
                 }
             }
+            ExprKind::Try(inner) => {
+                let inner_ty = self.check_expr(inner, None)?;
+                self.register_generic_type(&inner_ty);
+                match inner_ty {
+                    Type::Result(ok, err) => match &self.current_return {
+                        Type::Result(_, ret_err) => {
+                            if &err != ret_err {
+                                return Err(Diagnostic::error(
+                                    format!(
+                                        "incompatible error type in '?': function returns '{}', expression has '{}'",
+                                        ret_err, err
+                                    ),
+                                    expr.span,
+                                ));
+                            }
+                            (*ok).clone()
+                        }
+                        other => {
+                            return Err(Diagnostic::error(
+                                format!(
+                                    "the '?' operator on Result can only be used in a function returning Result, found '{}'",
+                                    other
+                                ),
+                                expr.span,
+                            ));
+                        }
+                    },
+                    Type::Option(val_ty) => match &self.current_return {
+                        Type::Option(_) => (*val_ty).clone(),
+                        other => {
+                            return Err(Diagnostic::error(
+                                format!(
+                                    "the '?' operator on Option can only be used in a function returning Option, found '{}'",
+                                    other
+                                ),
+                                expr.span,
+                            ));
+                        }
+                    },
+                    other => {
+                        return Err(Diagnostic::error(
+                            format!(
+                                "the '?' operator requires 'Result[T, E]' or 'Option[T]', found '{}'",
+                                other
+                            ),
+                            expr.span,
+                        ));
+                    }
+                }
+            }
             ExprKind::Index { target, index } => {
                 let target_ty = self.check_expr_borrow_read(target)?;
                 let idx_ty = self.check_expr(index, Some(&Type::I64))?;
@@ -2303,40 +2379,7 @@ impl Checker {
         // Built-ins
         match name.as_str() {
             "println" | "print" => {
-                if args.is_empty() {
-                    if name == "print" {
-                        return Err(Diagnostic::error(
-                            "print() requires at least 1 argument",
-                            span,
-                        ));
-                    }
-                    self.call_targets
-                        .insert((span.start, span.end), CallTarget::Builtin(name));
-                    return Ok(Type::Unit);
-                }
-                let first_ty = self.check_expr_borrow_read(&args[0])?;
-                if args.len() > 1 {
-                    if first_ty != Type::Str {
-                        return Err(Diagnostic::error(
-                            "format string in println/print must be a 'str' literal",
-                            args[0].span,
-                        ));
-                    }
-                    for arg in &args[1..] {
-                        let aty = self.check_expr_borrow_read(arg)?;
-                        if !is_printable(&aty) {
-                            return Err(Diagnostic::error(
-                                format!("type '{}' cannot be formatted with '{{}}'", aty),
-                                arg.span,
-                            ));
-                        }
-                    }
-                } else if !is_printable(&first_ty) {
-                    return Err(Diagnostic::error(
-                        format!("type '{}' cannot be printed directly", first_ty),
-                        args[0].span,
-                    ));
-                }
+                self.check_format_print_args(&name, args, name == "println", span)?;
                 self.call_targets
                     .insert((span.start, span.end), CallTarget::Builtin(name));
                 return Ok(Type::Unit);
@@ -2633,6 +2676,20 @@ impl Checker {
         expected: Option<&Type>,
         span: Span,
     ) -> Result<Type, Diagnostic> {
+        // 0. Standard library calls: `std.fs.read_to_string(...)` or `fs.read_to_string(...)`
+        if let ExprKind::Field { object, field } = &receiver.kind {
+            if let ExprKind::Var(root) = &object.kind {
+                if root == "std" {
+                    return self.check_std_call(field, method, args, span);
+                }
+            }
+        }
+        if let ExprKind::Var(mod_name) = &receiver.kind {
+            if self.std_modules.contains(mod_name) && self.lookup_var(mod_name).is_none() {
+                return self.check_std_call(mod_name, method, args, span);
+            }
+        }
+
         // 1. Module-qualified function call: `math.add(1, 2)`
         if let ExprKind::Var(mod_name) = &receiver.kind {
             if self.module_aliases.contains(mod_name) {
@@ -2885,6 +2942,24 @@ impl Checker {
                     CallTarget::Builtin("get".to_string()),
                 );
                 return Ok(opt);
+            }
+            (Type::Vec(elem) | Type::Slice(elem), "at") => {
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(".at(index) takes 1 argument", span));
+                }
+                let ity = self.check_expr(&args[0], Some(&Type::I64))?;
+                if !ity.is_integer() {
+                    return Err(Diagnostic::error("index must be an integer", args[0].span));
+                }
+                let ref_ty = Type::Ref {
+                    is_mut: false,
+                    inner: elem.clone(),
+                };
+                self.call_targets.insert(
+                    (span.start, span.end),
+                    CallTarget::Builtin("at".to_string()),
+                );
+                return Ok(ref_ty);
             }
             (Type::Vec(elem), "as_slice") => {
                 if !args.is_empty() {
@@ -3272,6 +3347,162 @@ impl Checker {
                 }
             }
         }
+    }
+
+    fn check_format_print_args(
+        &mut self,
+        fn_name: &str,
+        args: &[Expr],
+        allow_empty: bool,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        if args.is_empty() {
+            if !allow_empty {
+                return Err(Diagnostic::error(
+                    format!("{}() requires at least 1 argument", fn_name),
+                    span,
+                ));
+            }
+            return Ok(());
+        }
+        let first_ty = self.check_expr_borrow_read(&args[0])?;
+        if args.len() > 1 {
+            if first_ty != Type::Str {
+                return Err(Diagnostic::error(
+                    format!("format string in {} must be a 'str' literal", fn_name),
+                    args[0].span,
+                ));
+            }
+            for arg in &args[1..] {
+                let aty = self.check_expr_borrow_read(arg)?;
+                if !is_printable(&aty) {
+                    return Err(Diagnostic::error(
+                        format!("type '{}' cannot be formatted with '{{}}'", aty),
+                        arg.span,
+                    ));
+                }
+            }
+        } else if !is_printable(&first_ty) {
+            return Err(Diagnostic::error(
+                format!("type '{}' cannot be printed directly", first_ty),
+                args[0].span,
+            ));
+        }
+        Ok(())
+    }
+
+    fn check_str_like_arg(&mut self, arg: &Expr) -> Result<(), Diagnostic> {
+        let ty = self.check_expr_borrow_read(arg)?;
+        let base = peel_ref(&ty);
+        if matches!(base, Type::Str | Type::OwnedString) {
+            Ok(())
+        } else {
+            Err(Diagnostic::error(
+                format!("expected 'str' or '&String', found '{}'", ty),
+                arg.span,
+            ))
+        }
+    }
+
+    fn check_std_call(
+        &mut self,
+        mod_name: &str,
+        method: &str,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<Type, Diagnostic> {
+        if !matches!(mod_name, "fs" | "io" | "env") {
+            return Err(Diagnostic::error(
+                format!("unknown standard module 'std.{}'", mod_name),
+                span,
+            ));
+        }
+        if !self.std_modules.contains(mod_name) {
+            return Err(Diagnostic::error(
+                format!(
+                    "standard module 'std.{}' is not imported; add 'import std.{}'",
+                    mod_name, mod_name
+                ),
+                span,
+            ));
+        }
+
+        let ret = match (mod_name, method) {
+            ("fs", "read_to_string") => {
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(
+                        "std.fs.read_to_string(path) expects 1 argument",
+                        span,
+                    ));
+                }
+                self.check_str_like_arg(&args[0])?;
+                Type::Result(Box::new(Type::OwnedString), Box::new(Type::Str))
+            }
+            ("fs", "write_file") => {
+                if args.len() != 2 {
+                    return Err(Diagnostic::error(
+                        "std.fs.write_file(path, content) expects 2 arguments",
+                        span,
+                    ));
+                }
+                self.check_str_like_arg(&args[0])?;
+                self.check_str_like_arg(&args[1])?;
+                Type::Result(Box::new(Type::Unit), Box::new(Type::Str))
+            }
+            ("fs", "exists") => {
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(
+                        "std.fs.exists(path) expects 1 argument",
+                        span,
+                    ));
+                }
+                self.check_str_like_arg(&args[0])?;
+                Type::Bool
+            }
+            ("io", "read_line") => {
+                if !args.is_empty() {
+                    return Err(Diagnostic::error(
+                        "std.io.read_line() expects 0 arguments",
+                        span,
+                    ));
+                }
+                Type::Result(Box::new(Type::OwnedString), Box::new(Type::Str))
+            }
+            ("io", "eprintln") => {
+                self.check_format_print_args("eprintln", args, true, span)?;
+                Type::Unit
+            }
+            ("io", "eprint") => {
+                self.check_format_print_args("eprint", args, false, span)?;
+                Type::Unit
+            }
+            ("env", "args") => {
+                if !args.is_empty() {
+                    return Err(Diagnostic::error("std.env.args() expects 0 arguments", span));
+                }
+                Type::Vec(Box::new(Type::OwnedString))
+            }
+            ("env", "var") => {
+                if args.len() != 1 {
+                    return Err(Diagnostic::error("std.env.var(name) expects 1 argument", span));
+                }
+                self.check_str_like_arg(&args[0])?;
+                Type::Option(Box::new(Type::OwnedString))
+            }
+            _ => {
+                return Err(Diagnostic::error(
+                    format!("standard module 'std.{}' has no function '{}'", mod_name, method),
+                    span,
+                ));
+            }
+        };
+
+        self.register_generic_type(&ret);
+        self.call_targets.insert(
+            (span.start, span.end),
+            CallTarget::Builtin(format!("std.{}.{}", mod_name, method)),
+        );
+        Ok(ret)
     }
 }
 

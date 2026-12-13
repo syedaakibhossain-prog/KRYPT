@@ -103,7 +103,7 @@
       "patterns": [
         {
           "name": "support.function.builtin.krypt",
-          "match": "\\b(println|print|assert)\\b"
+          "match": "\\b(println|print|eprintln|eprint|assert)\\b"
         }
       ]
     },
@@ -131,7 +131,7 @@
       "patterns": [
         {
           "name": "keyword.operator.krypt",
-          "match": "(->|=>|\\.\\.=|\\.\\.|==|!=|<=|>=|\\+=|-=|\\*=|/=|&mut|\\*mut|[+\\-*/%=<>|&*])"
+          "match": "(->|=>|\\.\\.=|\\.\\.|==|!=|<=|>=|\\+=|-=|\\*=|/=|&mut|\\*mut|[+\\-*/%=<>|&*?])"
         }
       ]
     },

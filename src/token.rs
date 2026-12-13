@@ -46,6 +46,7 @@ pub enum TokenKind {
     DotDotEq,
     Arrow,    // ->
     FatArrow, // =>
+    Question, // ?
     LParen,
     RParen,
     LBracket,

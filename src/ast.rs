@@ -264,6 +264,7 @@ pub enum ExprKind {
         expr: Box<Expr>,
     },
     Deref(Box<Expr>),
+    Try(Box<Expr>),
     Index {
         target: Box<Expr>,
         index: Box<Expr>,

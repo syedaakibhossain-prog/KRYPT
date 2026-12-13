@@ -126,6 +126,10 @@ fn load_recursive(
     for item in parsed.items {
         match item {
             Item::Import(imp) => {
+                if imp.path.first().map(|s| s.as_str()) == Some("std") {
+                    out_items.push(Item::Import(imp));
+                    continue;
+                }
                 let alias = imp.path.last().cloned().unwrap_or_default();
                 module_aliases.insert(alias.clone());
                 let target = resolve_import_path(cur_dir, root_dir, &imp.path).ok_or_else(|| {
