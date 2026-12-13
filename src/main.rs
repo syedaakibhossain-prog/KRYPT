@@ -6,7 +6,7 @@ use std::process::{self, Command};
 use kryptc::project::{self, KryptManifest};
 
 fn print_usage() {
-    eprintln!("Krypt Compiler & Package Runner (kryptc v0.2.0)");
+    eprintln!("Krypt Compiler & Package Runner (kryptc v0.3.0)");
     eprintln!();
     eprintln!("Usage:");
     eprintln!("  kryptc init [name]                  Create a new Krypt project with krypt.toml");

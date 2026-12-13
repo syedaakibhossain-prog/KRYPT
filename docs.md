@@ -76,7 +76,7 @@ Krypt is an **Ahead-of-Time (AOT)** compiled language. Unlike Python, there is n
 
 ### Option A: Prebuilt Binary (No Rust Required)
 
-Download the latest release archive from [GitHub Releases (`v0.2.0`)](https://github.com/syedaakibhossain-prog/KRYPT/releases/tag/v0.2.0):
+Download the latest release archive from [GitHub Releases (`v0.3.0`)](https://github.com/syedaakibhossain-prog/KRYPT/releases/tag/v0.3.0):
 
 | Platform | Archive |
 |----------|---------|
@@ -103,7 +103,7 @@ kryptc.exe --help
 
 ```bash
 # Install directly from GitHub
-cargo install --git https://github.com/syedaakibhossain-prog/KRYPT.git --tag v0.2.0
+cargo install --git https://github.com/syedaakibhossain-prog/KRYPT.git --tag v0.3.0
 
 # Or build from a local clone
 cargo build --release

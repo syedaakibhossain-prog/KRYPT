@@ -1,4 +1,4 @@
-# Krypt (`kryptc` v0.2)
+# Krypt (`kryptc` v0.3)
 
 A systems programming language inspired by **Rust** (ownership, simplified borrowing, algebraic data types, traits, generics, unsafe FFI, zero GC) and **Python** (indentation-based blocks, `def`, clean syntax, readable types).
 
@@ -11,7 +11,7 @@ A systems programming language inspired by **Rust** (ownership, simplified borro
    - **macOS:** `xcode-select --install`
    - **Windows:** install MinGW `gcc` (or use WSL)
 
-2. Download the archive for your OS from the [**v0.2.0 Release**](https://github.com/syedaakibhossain-prog/KRYPT/releases/tag/v0.2.0):
+2. Download the archive for your OS from the [**v0.3.0 Release**](https://github.com/syedaakibhossain-prog/KRYPT/releases/tag/v0.3.0):
    - **Linux (`x86_64`):** `kryptc-linux-x86_64.tar.gz`
    - **macOS (`arm64`):** `kryptc-macos-arm64.tar.gz`
    - **Windows (`x86_64`):** `kryptc-windows-x86_64.zip`
@@ -35,7 +35,7 @@ A systems programming language inspired by **Rust** (ownership, simplified borro
 ### Option B: Install via Cargo (Requires Rust + `gcc`)
 
 ```bash
-cargo install --git https://github.com/syedaakibhossain-prog/KRYPT.git --tag v0.2.0
+cargo install --git https://github.com/syedaakibhossain-prog/KRYPT.git --tag v0.3.0
 ```
 
 Or from a local clone:
@@ -70,7 +70,7 @@ Install syntax highlighting and `.kr` indentation rules from [`editors/vscode-kr
 
 ## Documentation & Layout
 
-- [`docs.md`](docs.md) — Complete Krypt v0.2 Language Documentation
+- [`docs.md`](docs.md) — Complete Krypt v0.3 Language Documentation
 - [`docs/SPEC.md`](docs/SPEC.md) — Language specification & design notes
 - [`src/`](src/) — Lexer, parser, module loader, `krypt.toml` manifest runner, type/trait/generic/borrow checker, and C99 codegen
 - [`examples/`](examples/) — Single-file (`hello.kr`, `ownership.kr`, `shapes.kr`, `v02_showcase.kr`) and multi-file (`modules_demo/`) examples
