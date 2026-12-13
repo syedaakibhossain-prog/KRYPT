@@ -1,0 +1,31 @@
+# Summary
+
+[Introduction](introduction.md)
+
+# Language Guide
+
+- [1. How Krypt Works](ch01-how-krypt-works.md)
+- [2. Installation & CLI Usage](ch02-installation-cli-usage.md)
+- [3. Getting Started: Hello, World!](ch03-getting-started-hello-world.md)
+- [4. Syntax & Lexical Rules](ch04-syntax-lexical-rules.md)
+- [5. Variables, Mutability, and Types](ch05-variables-mutability-and-types.md)
+- [6. Operators & Type Casting](ch06-operators-type-casting.md)
+- [7. Functions](ch07-functions.md)
+- [8. Control Flow](ch08-control-flow.md)
+- [9. Structs & Enums](ch09-structs-enums.md)
+- [10. Pattern Matching (`match`)](ch10-pattern-matching-match.md)
+- [11. Error Handling & Nullability (`Option` & `Result`)](ch11-error-handling-nullability-option-result.md)
+- [12. Ownership, Borrowing & Memory Management](ch12-ownership-borrowing-memory-management.md)
+- [13. Strings & Built-in Functions](ch13-strings-built-in-functions.md)
+- [14. Compiler Diagnostics & Common Errors](ch14-compiler-diagnostics-common-errors.md)
+- [15. Methods & `impl` Blocks](ch15-methods-impl-blocks.md)
+- [16. Collections & Memory Primitives (`Vec`, `&[T]`, `Box`)](ch16-collections-memory-primitives-vec-t-box.md)
+- [17. Traits & Generics](ch17-traits-generics.md)
+- [18. Low-Level Systems & C FFI (`unsafe`, Raw Pointers, `extern "C"`)](ch18-low-level-systems-c-ffi-unsafe-raw-pointers-extern-c.md)
+- [19. Modules & `krypt.toml` Projects](ch19-modules-krypt-toml-projects.md)
+- [20. Core Standard Library (`std.fs`, `std.io`, `std.env`) & `?` Operator](ch20-core-standard-library-std-fs-std-io-std-env-operator.md)
+- [21. Complete Examples & Roadmap](ch21-complete-examples-roadmap.md)
+
+# Reference
+
+- [Language Specification](spec.md)
