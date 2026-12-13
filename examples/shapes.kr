@@ -1,0 +1,47 @@
+struct Point:
+    x: f64
+    y: f64
+
+enum Shape:
+    Circle(f64)
+    Rect(f64, f64)
+    Dot
+
+def area(s: &Shape) -> Result[f64, str]:
+    match s:
+        case Circle(r):
+            if r < 0.0:
+                return Err("negative radius")
+            return Ok(3.14159 * r * r)
+        case Rect(w, h):
+            if w < 0.0 or h < 0.0:
+                return Err("negative dimension")
+            return Ok(w * h)
+        case Dot:
+            return Ok(0.0)
+
+def main():
+    let origin = Point(x: 1.5, y: 2.5)
+    println("Origin: ({}, {})", origin.x, origin.y)
+
+    let s = Shape.Dot
+    let c = Circle(3.0)
+    let r = Rect(4.0, 5.0)
+
+    match area(&c):
+        case Ok(a):
+            println("Circle area = {}", a)
+        case Err(msg):
+            println("Error: {}", msg)
+
+    match area(&r):
+        case Ok(a):
+            println("Rect area = {}", a)
+        case Err(msg):
+            println("Error: {}", msg)
+
+    match area(&s):
+        case Ok(a):
+            println("Dot area = {}", a)
+        case Err(msg):
+            println("Error: {}", msg)

@@ -1,0 +1,21 @@
+def greet(name: &String):
+    println("Hello, {} (len={})", name, name.len())
+
+def append_bang(text: &mut String):
+    text.push_str("!")
+
+def consume(owned: String):
+    println("Consumed owned string: {}", owned)
+
+def main():
+    let mut msg = String.from("Krypt")
+    greet(&msg)
+
+    append_bang(&mut msg)
+    greet(&msg)
+
+    let backup = msg.clone()
+    consume(msg)
+
+    # `msg` was moved above, while `backup` is still owned and dropped automatically!
+    println("Backup still alive: {}", backup)

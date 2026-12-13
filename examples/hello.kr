@@ -1,0 +1,24 @@
+def fib(n: i64) -> i64:
+    if n <= 1:
+        return n
+    return fib(n - 1) + fib(n - 2)
+
+def safe_div(a: i64, b: i64) -> Option[i64]:
+    if b == 0:
+        return None
+    return Some(a / b)
+
+def main() -> i64:
+    println("Hello from Krypt!")
+
+    for i in 0..7:
+        println("fib({}) = {}", i, fib(i))
+
+    let res = safe_div(84, 2)
+    match res:
+        case Some(val):
+            println("84 / 2 = {}", val)
+        case None:
+            println("division by zero")
+
+    return 0

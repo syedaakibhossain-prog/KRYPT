@@ -1,0 +1,7 @@
+[package]
+name = "kryptc"
+version = "0.1.0"
+edition = "2021"
+description = "Compiler for the Krypt systems programming language (Rust + Python inspired)"
+
+[dependencies]
