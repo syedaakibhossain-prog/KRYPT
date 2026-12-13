@@ -7,7 +7,7 @@ A systems programming language inspired by **Rust** (ownership, simplified borro
 ### Option A: From Git (requires Rust + `gcc`)
 
 ```bash
-cargo install --git https://github.com/<your-username>/<your-repo>.git
+cargo install --git https://github.com/syedaakibhossain-prog/KRYPT.git
 ```
 
 Or from a local clone:
