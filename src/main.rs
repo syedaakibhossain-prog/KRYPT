@@ -3,14 +3,17 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command};
 
+use kryptc::project::{self, KryptManifest};
+
 fn print_usage() {
-    eprintln!("Krypt Compiler (kryptc v0.1.0)");
+    eprintln!("Krypt Compiler & Package Runner (kryptc v0.2.0)");
     eprintln!();
     eprintln!("Usage:");
-    eprintln!("  kryptc check <file.kr>              Type-check and borrow-check a Krypt source file");
-    eprintln!("  kryptc emit-c <file.kr> [-o out.c]  Compile Krypt source to C99");
-    eprintln!("  kryptc build <file.kr> [-o out]     Compile Krypt source to a native binary via gcc");
-    eprintln!("  kryptc run <file.kr>                Compile and immediately execute a Krypt program");
+    eprintln!("  kryptc init [name]                  Create a new Krypt project with krypt.toml");
+    eprintln!("  kryptc check [file.kr]              Type-check and borrow-check (defaults to krypt.toml)");
+    eprintln!("  kryptc emit-c [file.kr] [-o out.c]  Compile Krypt source to C99");
+    eprintln!("  kryptc build [file.kr] [-o out]     Compile to a native binary via gcc");
+    eprintln!("  kryptc run [file.kr]                Compile and immediately execute");
 }
 
 fn main() {
@@ -26,35 +29,45 @@ fn main() {
         return;
     }
 
-    if args.len() < 2 {
-        eprintln!("error: missing input file path");
-        print_usage();
-        process::exit(1);
-    }
-
-    let input_path = PathBuf::from(&args[1]);
-    let out_flag = parse_output_flag(&args[2..]);
-
-    let source = match fs::read_to_string(&input_path) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("error: failed to read '{}': {}", input_path.display(), e);
+    if cmd == "init" {
+        let dir = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let (target_dir, proj_name) = if let Some(name) = args.get(1) {
+            (dir.join(name), name.clone())
+        } else {
+            let fallback = dir
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("krypt_app")
+                .to_string();
+            (dir, fallback)
+        };
+        if let Err(e) = project::init_project(&target_dir, &proj_name) {
+            eprintln!("error: {}", e);
             process::exit(1);
         }
-    };
+        println!("Initialized Krypt project '{}' at {}", proj_name, target_dir.display());
+        return;
+    }
 
-    let filename = input_path.to_string_lossy();
+    let (input_path, manifest_opt, rest_args) = resolve_target(&args[1..]);
+    let out_flag = parse_output_flag(rest_args);
 
     match cmd {
         "check" => {
-            if let Err(diag) = kryptc::check_source(&source) {
-                eprint!("{}", diag.render(&filename, &source));
+            if let Err(msg) = kryptc::check_file(&input_path) {
+                eprint!("{}", msg);
                 process::exit(1);
             }
-            println!("OK: {} passed type and borrow checks", filename);
+            println!("OK: {} passed type and borrow checks", input_path.display());
         }
         "emit-c" => {
-            let c_code = compile_or_exit(&filename, &source);
+            let (_, c_code) = match kryptc::compile_file_to_c(&input_path) {
+                Ok(res) => res,
+                Err(msg) => {
+                    eprint!("{}", msg);
+                    process::exit(1);
+                }
+            };
             if let Some(out_path) = out_flag {
                 if let Err(e) = fs::write(&out_path, &c_code) {
                     eprintln!("error: failed to write '{}': {}", out_path.display(), e);
@@ -65,19 +78,37 @@ fn main() {
             }
         }
         "build" => {
-            let c_code = compile_or_exit(&filename, &source);
-            let exe_path = out_flag.unwrap_or_else(|| default_exe_path(&input_path));
-            build_native(&c_code, &exe_path);
+            let (_, c_code) = match kryptc::compile_file_to_c(&input_path) {
+                Ok(res) => res,
+                Err(msg) => {
+                    eprint!("{}", msg);
+                    process::exit(1);
+                }
+            };
+            let exe_path = out_flag.unwrap_or_else(|| {
+                if let Some(m) = &manifest_opt {
+                    PathBuf::from(format!("{}{}", m.name, exe_suffix()))
+                } else {
+                    default_exe_path(&input_path)
+                }
+            });
+            build_native(&c_code, &exe_path, manifest_opt.as_ref());
             println!("Built {}", exe_path.display());
         }
         "run" => {
-            let c_code = compile_or_exit(&filename, &source);
+            let (_, c_code) = match kryptc::compile_file_to_c(&input_path) {
+                Ok(res) => res,
+                Err(msg) => {
+                    eprint!("{}", msg);
+                    process::exit(1);
+                }
+            };
             let temp_exe = env::temp_dir().join(format!(
                 "krypt_run_{}{}",
                 process::id(),
                 exe_suffix()
             ));
-            build_native(&c_code, &temp_exe);
+            build_native(&c_code, &temp_exe, manifest_opt.as_ref());
             let status = Command::new(&temp_exe).status().unwrap_or_else(|e| {
                 eprintln!("error: failed to execute '{}': {}", temp_exe.display(), e);
                 process::exit(1);
@@ -95,14 +126,22 @@ fn main() {
     }
 }
 
-fn compile_or_exit(filename: &str, source: &str) -> String {
-    match kryptc::compile_to_c(source) {
-        Ok(c) => c,
-        Err(diag) => {
-            eprint!("{}", diag.render(filename, source));
-            process::exit(1);
+fn resolve_target<'a>(rest: &'a [String]) -> (PathBuf, Option<KryptManifest>, &'a [String]) {
+    if let Some(first) = rest.first() {
+        if !first.starts_with('-') {
+            return (PathBuf::from(first), None, &rest[1..]);
         }
     }
+
+    let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    if let Some((proj_root, manifest)) = project::find_manifest(&cwd) {
+        let entry = proj_root.join(&manifest.entry);
+        return (entry, Some(manifest), rest);
+    }
+
+    eprintln!("error: missing input file path and no 'krypt.toml' found in current directory");
+    print_usage();
+    process::exit(1);
 }
 
 fn parse_output_flag(rest: &[String]) -> Option<PathBuf> {
@@ -133,22 +172,28 @@ fn default_exe_path(input: &Path) -> PathBuf {
     out
 }
 
-fn build_native(c_code: &str, exe_path: &Path) {
+fn build_native(c_code: &str, exe_path: &Path, manifest: Option<&KryptManifest>) {
     let temp_c = env::temp_dir().join(format!("krypt_tmp_{}.c", process::id()));
     if let Err(e) = fs::write(&temp_c, c_code) {
         eprintln!("error: failed to write temporary C file: {}", e);
         process::exit(1);
     }
 
-    let output = Command::new("gcc")
-        .arg("-std=c99")
-        .arg("-O2")
-        .arg("-Wall")
-        .arg(&temp_c)
-        .arg("-o")
-        .arg(exe_path)
-        .output();
+    let mut cmd = Command::new("gcc");
+    cmd.arg("-std=c99").arg("-O2").arg("-Wall");
+    if let Some(m) = manifest {
+        for flag in &m.cc_flags {
+            cmd.arg(flag);
+        }
+    }
+    cmd.arg(&temp_c).arg("-o").arg(exe_path);
+    if let Some(m) = manifest {
+        for lib in &m.libs {
+            cmd.arg(format!("-l{}", lib));
+        }
+    }
 
+    let output = cmd.output();
     let _ = fs::remove_file(&temp_c);
 
     match output {

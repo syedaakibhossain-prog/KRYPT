@@ -8,6 +8,9 @@ pub enum TokenKind {
     Mut,
     Struct,
     Enum,
+    Trait,
+    Impl,
+    SelfVal,
     Match,
     Case,
     If,
@@ -25,6 +28,9 @@ pub enum TokenKind {
     True,
     False,
     As,
+    Unsafe,
+    Extern,
+    Import,
 
     // Identifiers & Literals
     Ident(String),

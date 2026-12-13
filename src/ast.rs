@@ -7,18 +7,46 @@ pub struct Module {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Item {
+    Import(ImportDef),
     Fn(FnDef),
     Struct(StructDef),
     Enum(EnumDef),
+    Trait(TraitDef),
+    Impl(ImplDef),
+    ExternBlock(ExternBlock),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImportDef {
+    pub path: Vec<String>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct GenericParam {
+    pub name: String,
+    pub bounds: Vec<String>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReceiverKind {
+    Value { is_mut: bool },
+    Ref { is_mut: bool },
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct FnDef {
     pub name: String,
+    pub generics: Vec<GenericParam>,
+    pub is_unsafe: bool,
+    pub receiver: Option<ReceiverKind>,
     pub params: Vec<Param>,
     pub return_type: Option<TypeExpr>,
     pub body: Vec<Stmt>,
     pub span: Span,
+    /// Optional module namespace prefix populated by the module loader
+    pub module_ns: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -32,8 +60,10 @@ pub struct Param {
 #[derive(Debug, Clone, PartialEq)]
 pub struct StructDef {
     pub name: String,
+    pub generics: Vec<GenericParam>,
     pub fields: Vec<FieldDef>,
     pub span: Span,
+    pub module_ns: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -46,14 +76,57 @@ pub struct FieldDef {
 #[derive(Debug, Clone, PartialEq)]
 pub struct EnumDef {
     pub name: String,
+    pub generics: Vec<GenericParam>,
     pub variants: Vec<VariantDef>,
     pub span: Span,
+    pub module_ns: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct VariantDef {
     pub name: String,
     pub fields: Vec<TypeExpr>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TraitDef {
+    pub name: String,
+    pub methods: Vec<TraitMethodSig>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TraitMethodSig {
+    pub name: String,
+    pub receiver: Option<ReceiverKind>,
+    pub params: Vec<Param>,
+    pub return_type: Option<TypeExpr>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImplDef {
+    pub generics: Vec<GenericParam>,
+    pub trait_name: Option<String>,
+    pub target_name: String,
+    pub target_args: Vec<TypeExpr>,
+    pub methods: Vec<FnDef>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExternBlock {
+    pub abi: String,
+    pub decls: Vec<ExternFnDecl>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExternFnDecl {
+    pub name: String,
+    pub params: Vec<Param>,
+    pub return_type: Option<TypeExpr>,
     pub span: Span,
 }
 
@@ -67,6 +140,8 @@ pub struct TypeExpr {
 pub enum TypeExprKind {
     Named(String, Vec<TypeExpr>),
     Ref { is_mut: bool, inner: Box<TypeExpr> },
+    Ptr { is_mut: bool, inner: Box<TypeExpr> },
+    Slice(Box<TypeExpr>),
     Unit,
 }
 
@@ -74,6 +149,16 @@ pub enum TypeExprKind {
 pub struct Stmt {
     pub kind: StmtKind,
     pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ForIter {
+    Range {
+        start: Expr,
+        end: Expr,
+        inclusive: bool,
+    },
+    Expr(Expr),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -100,14 +185,15 @@ pub enum StmtKind {
     },
     For {
         var: String,
-        start: Expr,
-        end: Expr,
-        inclusive: bool,
+        iter: ForIter,
         body: Vec<Stmt>,
     },
     Match {
         scrutinee: Expr,
         arms: Vec<MatchArm>,
+    },
+    Unsafe {
+        body: Vec<Stmt>,
     },
     Break,
     Continue,
@@ -119,6 +205,7 @@ pub enum AssignTarget {
     Var(String),
     Deref(String),
     Field { object: Expr, field: String },
+    Index { target: Expr, index: Expr },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -161,6 +248,8 @@ pub enum ExprKind {
     Str(String),
     Unit,
     Var(String),
+    SelfVal,
+    VecLit(Vec<Expr>),
     Unary {
         op: UnaryOp,
         expr: Box<Expr>,
@@ -175,6 +264,14 @@ pub enum ExprKind {
         expr: Box<Expr>,
     },
     Deref(Box<Expr>),
+    Index {
+        target: Box<Expr>,
+        index: Box<Expr>,
+    },
+    TypeApp {
+        name: String,
+        type_args: Vec<TypeExpr>,
+    },
     Call {
         callee: Box<Expr>,
         args: Vec<Expr>,
@@ -186,6 +283,7 @@ pub enum ExprKind {
     },
     StructInit {
         name: String,
+        type_args: Vec<TypeExpr>,
         fields: Vec<(String, Expr)>,
     },
     Field {

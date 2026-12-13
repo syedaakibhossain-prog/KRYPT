@@ -1,33 +1,30 @@
-# Krypt (`kryptc`)
+# Krypt (`kryptc` v0.2)
 
-A systems programming language inspired by **Rust** (ownership, simplified borrowing, algebraic data types, pattern matching, zero GC) and **Python** (indentation-based blocks, `def`, clean syntax, readable types).
+A systems programming language inspired by **Rust** (ownership, simplified borrowing, algebraic data types, traits, generics, unsafe FFI, zero GC) and **Python** (indentation-based blocks, `def`, clean syntax, readable types).
 
-> **Note**: This repository was scaffolded while the local `rustup` toolchain had an incomplete/offline state. Once `rustup` is repaired on your machine, you can build and run `kryptc` immediately using Cargo and MinGW `gcc`.
+## Quickstart
 
-## Quickstart (once `rustc`/`cargo` are ready)
-
-```powershell
+```bash
 # Run the compiler test suite
 cargo test
 
-# Type-check & borrow-check a Krypt program
-cargo run -- check examples/hello.kr
+# Create a new Krypt project with krypt.toml
+cargo run -- init my_app
 
-# Inspect the generated C99 code
-cargo run -- emit-c examples/shapes.kr
+# Check, emit C99, build, or run a single file
+cargo run -- check examples/v02_showcase.kr
+cargo run -- emit-c examples/v02_showcase.kr
+cargo run -- run examples/v02_showcase.kr
 
-# Compile and run a Krypt program via gcc
-cargo run -- run examples/hello.kr
-cargo run -- run examples/shapes.kr
+# Run a krypt.toml multi-file project
+cd examples/modules_demo
+cargo run --manifest-path ../../Cargo.toml -- run
 ```
 
-## Project Layout
+## Documentation & Layout
 
-- [`docs/SPEC.md`](docs/SPEC.md) — Krypt v0.1 language specification & roadmap
-- [`src/lexer.rs`](src/lexer.rs) — Indentation-sensitive (`INDENT` / `DEDENT`) lexer
-- [`src/parser.rs`](src/parser.rs) — Recursive-descent + Pratt expression parser
-- [`src/checker.rs`](src/checker.rs) — Type inference, ADT validation, and ownership/borrow checker
-- [`src/codegen.rs`](src/codegen.rs) — C99 transpiler with automatic RAII `drop` cleanup
-- [`src/main.rs`](src/main.rs) — CLI (`check`, `emit-c`, `build`, `run`)
-- [`examples/`](examples/) — Sample `.kr` programs
+- [`docs.md`](docs.md) — Complete Krypt v0.2 Language Documentation
+- [`docs/SPEC.md`](docs/SPEC.md) — Language specification & design notes
+- [`src/`](src/) — Lexer, parser, module loader, `krypt.toml` manifest runner, type/trait/generic/borrow checker, and C99 codegen
+- [`examples/`](examples/) — Single-file (`hello.kr`, `ownership.kr`, `shapes.kr`, `v02_showcase.kr`) and multi-file (`modules_demo/`) examples
 - [`tests/`](tests/) — Compiler integration tests

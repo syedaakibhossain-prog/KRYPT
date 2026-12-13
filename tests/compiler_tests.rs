@@ -1,4 +1,5 @@
 use kryptc::{check_source, compile_to_c};
+use kryptc::project::parse_manifest;
 
 #[test]
 fn compiles_hello_with_option_and_for_loop() {
@@ -141,7 +142,236 @@ def main():
             println("err = {}", e)
 "#;
     let c = compile_to_c(src).expect("should compile");
-    assert!(c.contains("typedef struct"));
+    assert!(c.contains("struct Vec2"));
     assert!(c.contains("Cmd_Tag_Move"));
     assert!(c.contains("Result_i64_str"));
+}
+
+#[test]
+fn compiles_impl_methods_and_receivers() {
+    let src = r#"
+struct Counter:
+    value: i64
+
+impl Counter:
+    def new(start: i64) -> Counter:
+        return Counter(value: start)
+
+    def get(&self) -> i64:
+        return self.value
+
+    def inc(&mut self, by: i64):
+        self.value += by
+
+    def consume(self) -> i64:
+        return self.value
+
+def main():
+    let mut c = Counter.new(10)
+    c.inc(5)
+    assert(c.get() == 15, "counter should be 15")
+    let final_val = c.consume()
+    println("{}", final_val)
+"#;
+    let c = compile_to_c(src).expect("should compile impl methods");
+    assert!(c.contains("kr_m_Counter_new"));
+    assert!(c.contains("kr_m_Counter_inc"));
+    assert!(c.contains("kr_m_Counter_consume"));
+}
+
+#[test]
+fn compiles_vec_slice_indexing_and_box() {
+    let src = r#"
+struct Node:
+    val: i64
+    next: Option[Box[Node]]
+
+def sum_all(xs: &[i64]) -> i64:
+    let mut total = 0
+    for x in xs:
+        total += x
+    return total
+
+def main():
+    let mut v = [1, 2, 3]
+    v.push(4)
+    v[1] = 20
+    let s: &[i64] = &v
+    assert(sum_all(s) == 28, "sum should be 28")
+
+    let b = Box.new(77)
+    assert(*b == 77, "box deref")
+    let inner = b.into_inner()
+    assert(inner == 77, "box into_inner")
+
+    let head = Node(val: 1, next: Some(Box.new(Node(val: 2, next: None))))
+    println("head={}", head.val)
+"#;
+    let c = compile_to_c(src).expect("should compile Vec, Slice, Box, and recursive Node");
+    assert!(c.contains("Vec_i64"));
+    assert!(c.contains("Slice_i64"));
+    assert!(c.contains("Box_Node"));
+    assert!(c.contains("krypt_bounds_check"));
+}
+
+#[test]
+fn compiles_traits_and_generics_with_monomorphization() {
+    let src = r#"
+trait Printable:
+    def score(&self) -> i64
+
+struct Player:
+    pts: i64
+
+impl Printable for Player:
+    def score(&self) -> i64:
+        return self.pts
+
+struct Pair[A, B]:
+    first: A
+    second: B
+
+impl[A, B] Pair[A, B]:
+    def get_first(&self) -> A:
+        return self.first
+
+def show_score[T: Printable](x: &T):
+    println("score={}", x.score())
+
+def main():
+    let p = Player(pts: 99)
+    show_score(&p)
+    let pair = Pair[i64, str](first: 7, second: "lucky")
+    println("{} {}", pair.get_first(), pair.second)
+"#;
+    let c = compile_to_c(src).expect("should compile traits and generics");
+    assert!(c.contains("Pair__i64__str"));
+    assert!(c.contains("show_score__Player"));
+    assert!(c.contains("kr_m_Player_score"));
+}
+
+#[test]
+fn rejects_unsatisfied_trait_bound() {
+    let src = r#"
+trait Printable:
+    def score(&self) -> i64
+
+struct Plain:
+    x: i64
+
+def show_score[T: Printable](x: &T):
+    println("{}", x.score())
+
+def main():
+    let p = Plain(x: 1)
+    show_score(&p)
+"#;
+    let err = check_source(src).expect_err("expected trait bound failure");
+    assert!(
+        err.message.contains("does not implement trait 'Printable'"),
+        "unexpected error: {}",
+        err.message
+    );
+}
+
+#[test]
+fn rejects_missing_trait_method() {
+    let src = r#"
+trait Printable:
+    def format(&self) -> str
+
+struct Item:
+    id: i64
+
+impl Printable for Item:
+    def other(&self) -> str:
+        return "oops"
+
+def main():
+    return
+"#;
+    let err = check_source(src).expect_err("expected missing trait method error");
+    assert!(
+        err.message.contains("missing required method 'format'"),
+        "unexpected error: {}",
+        err.message
+    );
+}
+
+#[test]
+fn compiles_unsafe_raw_pointers_and_extern_c() {
+    let src = r#"
+extern "C":
+    def abs(x: i32) -> i32
+    def malloc(size: usize) -> *mut u8
+    def free(ptr: *mut u8)
+
+def main():
+    let mut x: i32 = -12
+    let p: *mut i32 = &mut x as *mut i32
+    assert(not p.is_null(), "not null")
+    unsafe:
+        *p = abs(*p)
+        let buf = malloc(16 as usize)
+        free(buf)
+    assert(x == 12, "abs worked")
+"#;
+    let c = compile_to_c(src).expect("should compile unsafe + FFI");
+    assert!(c.contains("/* unsafe */"));
+    assert!(c.contains("abs("));
+}
+
+#[test]
+fn rejects_raw_pointer_deref_outside_unsafe() {
+    let src = r#"
+def main():
+    let x = 10
+    let p: *i64 = &x as *i64
+    let v = *p
+    println("{}", v)
+"#;
+    let err = check_source(src).expect_err("expected unsafe error");
+    assert!(
+        err.message.contains("unsafe"),
+        "unexpected error: {}",
+        err.message
+    );
+}
+
+#[test]
+fn rejects_extern_call_outside_unsafe() {
+    let src = r#"
+extern "C":
+    def abs(x: i32) -> i32
+
+def main():
+    let y = abs(-5 as i32)
+    println("{}", y)
+"#;
+    let err = check_source(src).expect_err("expected unsafe error for extern call");
+    assert!(
+        err.message.contains("unsafe"),
+        "unexpected error: {}",
+        err.message
+    );
+}
+
+#[test]
+fn parses_krypt_toml_manifest() {
+    let toml = r#"
+[package]
+name = "engine"
+version = "0.2.0"
+entry = "src/app.kr"
+
+[build]
+libs = ["m", "pthread"]
+cc_flags = ["-O3", "-Wall"]
+"#;
+    let m = parse_manifest(toml).expect("should parse manifest");
+    assert_eq!(m.name, "engine");
+    assert_eq!(m.version, "0.2.0");
+    assert_eq!(m.entry, "src/app.kr");
+    assert_eq!(m.libs, vec!["m", "pthread"]);
+    assert_eq!(m.cc_flags, vec!["-O3", "-Wall"]);
 }

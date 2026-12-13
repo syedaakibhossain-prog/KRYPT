@@ -1,4 +1,4 @@
-# The Krypt Programming Language — Official Documentation (v0.1)
+# The Krypt Programming Language — Official Documentation (v0.2)
 
 Welcome to **Krypt** (`.kr`) — a statically typed, compiled systems programming language that pairs **Python's clean, indentation-based syntax** with **Rust's ownership, simplified borrowing, algebraic data types, and zero-garbage-collector memory safety**.
 
@@ -20,7 +20,12 @@ Welcome to **Krypt** (`.kr`) — a statically typed, compiled systems programmin
 12. [Ownership, Borrowing & Memory Management](#12-ownership-borrowing--memory-management)
 13. [Strings & Built-in Functions](#13-strings--built-in-functions)
 14. [Compiler Diagnostics & Common Errors](#14-compiler-diagnostics--common-errors)
-15. [Complete Examples & Roadmap](#15-complete-examples--roadmap)
+15. [Methods & `impl` Blocks](#15-methods--impl-blocks)
+16. [Collections & Memory Primitives (`Vec`, `&[T]`, `Box`)](#16-collections--memory-primitives-vec-t-box)
+17. [Traits & Generics](#17-traits--generics)
+18. [Low-Level Systems & C FFI (`unsafe`, Raw Pointers, `extern "C"`)](#18-low-level-systems--c-ffi-unsafe-raw-pointers-extern-c)
+19. [Modules & `krypt.toml` Projects](#19-modules--krypttoml-projects)
+20. [Complete Examples & Roadmap](#20-complete-examples--roadmap)
 
 ---
 
@@ -70,10 +75,11 @@ cargo build --release
 
 | Command | Description |
 |---------|-------------|
-| `kryptc check <file.kr>` | Runs lexing, parsing, type checking, and borrow checking without emitting C or binaries |
-| `kryptc emit-c <file.kr> [-o out.c]` | Prints or writes the generated C99 source code |
-| `kryptc build <file.kr> [-o out]` | Compiles `<file.kr>` to a native executable via `gcc` |
-| `kryptc run <file.kr>` | Compiles `<file.kr>` to a temporary native binary and runs it immediately |
+| `kryptc init [name]` | Scaffolds a new Krypt project (`krypt.toml`, `src/main.kr`, `.gitignore`) |
+| `kryptc check [file.kr]` | Type-checks and borrow-checks `<file.kr>` (or `krypt.toml` entry if omitted) |
+| `kryptc emit-c [file.kr] [-o out.c]` | Prints or writes the generated C99 source code |
+| `kryptc build [file.kr] [-o out]` | Compiles to a native executable via `gcc` (linking `krypt.toml` libs/flags) |
+| `kryptc run [file.kr]` | Compiles to a temporary native binary and runs it immediately |
 
 During development you can also invoke commands directly through Cargo:
 
@@ -156,10 +162,10 @@ Supported string escape sequences: `\n`, `\r`, `\t`, `\\`, `\"`, `\0`.
 ### Reserved Keywords
 
 ```text
-def     let     mut     struct  enum    match   case
-if      elif    else    while   for     in      break
-continue return and     or      not     true    false
-as
+def     let     mut     struct  enum    trait   impl
+self    match   case    if      elif    else    while
+for     in      break   continue return and     or
+not     true    false   as      unsafe  extern  import
 ```
 
 ---
@@ -191,8 +197,8 @@ error: cannot assign to immutable variable 'x'
 
 | Type | Description | Size / C99 Type | Copy? |
 |------|-------------|-----------------|-------|
-| `i8`, `i16`, `i32`, `i64` | Signed integers | `int8_t` .. `int64_t` | Yes |
-| `u8`, `u16`, `u32`, `u64` | Unsigned integers | `uint8_t` .. `uint64_t` | Yes |
+| `i8`, `i16`, `i32`, `i64`, `isize` | Signed integers | `int8_t` .. `int64_t`, `ptrdiff_t` | Yes |
+| `u8`, `u16`, `u32`, `u64`, `usize` | Unsigned integers | `uint8_t` .. `uint64_t`, `size_t` | Yes |
 | `f32`, `f64` | IEEE-754 floats | `float`, `double` | Yes |
 | `bool` | Boolean (`true` / `false`) | `bool` | Yes |
 | `str` | Immutable string slice | `const char*` | Yes |
@@ -200,6 +206,10 @@ error: cannot assign to immutable variable 'x'
 | `()` | Unit (empty value / void) | `void` | Yes |
 | `&T` | Shared immutable reference | `const T*` | Yes |
 | `&mut T` | Exclusive mutable reference | `T*` | **No** (Moves) |
+| `*T`, `*mut T` | Raw pointers (deref requires `unsafe:`) | `const T*`, `T*` | Yes |
+| `Vec[T]` | Growable heap array | `Vec_T` | **No** (Moves) |
+| `&[T]` | Borrowed contiguous slice | `Slice_T` | Yes |
+| `Box[T]` | Owned heap allocation | `T*` (`Box_T`) | **No** (Moves) |
 | `Option[T]` | Optional value (`Some(v)` / `None`) | Tagged struct | If `T` is `Copy` |
 | `Result[T, E]` | Success or error (`Ok(v)` / `Err(e)`) | Tagged union | If `T` and `E` are `Copy` |
 
@@ -547,7 +557,163 @@ Common error categories:
 
 ---
 
-## 15. Complete Examples & Roadmap
+## 15. Methods & `impl` Blocks
+
+Attach associated functions and instance methods to any `struct`, `enum`, or primitive type using `impl`:
+
+```krypt
+struct Counter:
+    value: i64
+
+impl Counter:
+    # Associated function (no self)
+    def new(start: i64) -> Counter:
+        return Counter(value: start)
+
+    # Shared borrow receiver
+    def get(&self) -> i64:
+        return self.value
+
+    # Mutable borrow receiver
+    def add(&mut self, delta: i64):
+        self.value += delta
+
+    # By-value receiver (moves ownership if non-Copy)
+    def into_value(self) -> i64:
+        return self.value
+```
+
+Inside `impl` and `trait`, `Self` refers to the implementing type.
+
+---
+
+## 16. Collections & Memory Primitives (`Vec`, `&[T]`, `Box`)
+
+### `Vec[T]` (Dynamic Heap Array)
+
+Create vectors with literals (`[1, 2, 3]`), `Vec[T].new()`, or `Vec.new()` (when annotated):
+
+```krypt
+let mut nums = [10, 20, 30]
+nums.push(40)
+nums[0] = 5               # Bounds-checked indexing
+let last = nums.pop()     # Returns Option[i64]
+let maybe = nums.get(2)   # Returns Option[i64]
+```
+
+`Vec[T]` is owned and automatically frees its elements and buffer at scope exit.
+
+### Slices (`&[T]`)
+
+Borrow a read-only view of a `Vec[T]` via `.as_slice()` or `&vec` (when typed `&[T]`):
+
+```krypt
+def sum(xs: &[i64]) -> i64:
+    let mut total = 0
+    for x in xs:
+        total += x
+    return total
+```
+
+### `Box[T]` (Owned Heap Pointer)
+
+Allocate a single value on the heap—ideal for recursive structs like linked lists and trees:
+
+```krypt
+struct Node:
+    val: i64
+    next: Option[Box[Node]]
+
+let b = Box.new(42)
+assert(*b == 42, "deref Box")
+let val = b.into_inner()  # Moves value out and frees the Box
+```
+
+---
+
+## 17. Traits & Generics
+
+Define shared behavior with `trait` and implement it with `impl Trait for Type:`. Generic functions, structs, enums, and `impl` blocks are **monomorphized** at compile time with zero runtime overhead:
+
+```krypt
+trait Summarizable:
+    def summary(&self) -> i64
+
+struct Pair[A, B]:
+    first: A
+    second: B
+
+impl[A, B] Pair[A, B]:
+    def get_first(&self) -> A:
+        return self.first
+
+def print_summary[T: Summarizable](item: &T):
+    println("Summary = {}", item.summary())
+```
+
+Multiple trait bounds can be combined with `+` (e.g., `[T: Printable + Clone]`).
+
+---
+
+## 18. Low-Level Systems & C FFI (`unsafe`, Raw Pointers, `extern "C"`)
+
+Krypt isolates low-level memory operations inside `unsafe:` blocks (or `unsafe def` functions):
+
+```krypt
+extern "C":
+    def abs(x: i32) -> i32
+    def malloc(size: usize) -> *mut u8
+    def free(ptr: *mut u8)
+
+def main():
+    let mut n: i32 = -42
+    let p: *mut i32 = &mut n as *mut i32
+    unsafe:
+        *p = abs(*p)
+        let buf = malloc(16 as usize)
+        free(buf)
+```
+
+Rules enforced by `kryptc`:
+- Creating raw pointers (`&x as *T`) and calling `.is_null()` are safe.
+- Dereferencing `*ptr`, writing `*ptr = val`, `.offset(n)`, and calling `extern "C"` or `unsafe def` functions require an `unsafe:` block.
+
+---
+
+## 19. Modules & `krypt.toml` Projects
+
+### Multi-file Imports
+
+Split code across `.kr` files and import with `import`:
+
+```krypt
+import math          # Resolves math.kr or math/mod.kr
+import utils.helpers # Resolves utils/helpers.kr
+
+def main():
+    println("{}", math.add(2, 3))
+```
+
+### `krypt.toml` Manifest
+
+Run `kryptc init my_app` to scaffold a project:
+
+```toml
+[package]
+name = "my_app"
+version = "0.2.0"
+entry = "src/main.kr"
+
+[build]
+libs = ["m"]
+cc_flags = ["-O2"]
+```
+
+Inside a project directory, run `kryptc check`, `kryptc build`, or `kryptc run` without needing to pass a file path.
+
+---
+
+## 20. Complete Examples & Roadmap
 
 ### Complete Example: Ownership, Borrowing & ADTs
 
@@ -588,9 +754,10 @@ Look at the other runnable examples in [`examples/`](examples/):
 - [`examples/hello.kr`](examples/hello.kr) — Recursion, `for` ranges, `Option[i64]`, `match`
 - [`examples/ownership.kr`](examples/ownership.kr) — `String`, `&String`, `&mut String`, `.clone()`, move semantics
 - [`examples/shapes.kr`](examples/shapes.kr) — `struct`, `enum`, `Result[f64, str]`, pattern destructuring
+- [`examples/v02_showcase.kr`](examples/v02_showcase.kr) — Methods/`impl`, traits, generics, `Vec`, slices, `Box`, `unsafe` & C FFI
+- [`examples/modules_demo/`](examples/modules_demo/) — Multi-file `import` + `krypt.toml` project
 
-### Planned Roadmap (Beyond v0.1)
+### Planned Roadmap (Beyond v0.2)
 
-- **v0.2**: `impl` blocks & `self`/`&self`/`&mut self` methods, `Vec[T]` & slices `&[T]`, user-defined generics and traits/protocols.
-- **v0.3**: `unsafe:` blocks, raw pointers `*T` / `*mut T`, `extern "C"` FFI, multi-file `import`, and `krypt.toml` package management.
+- **v0.3**: Closures & lambdas, trait objects (`dyn Trait`), `?` error propagation operator, and standard library modules (`std.io`, `std.fs`).
 - **v0.4**: Direct native backend option (Cranelift / LLVM) alongside C99 output.
