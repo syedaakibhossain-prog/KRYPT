@@ -1,4 +1,6 @@
 /target/
+/book/
+/docs/book-src/
 *.exe
 *.out
 *.pdb

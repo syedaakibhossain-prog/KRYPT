@@ -2,37 +2,43 @@
 
 A systems programming language inspired by **Rust** (ownership, simplified borrowing, algebraic data types, traits, generics, unsafe FFI, zero GC) and **Python** (indentation-based blocks, `def`, clean syntax, readable types).
 
+> **Documentation Website:** [syedaakibhossain-prog.github.io/KRYPT](https://syedaakibhossain-prog.github.io/KRYPT/)
+
 ## Install `kryptc`
 
-### Option A: Download Prebuilt Binary (Recommended — Only `gcc` Required)
+### Option A: One-Line Installer (Recommended — Only `gcc` Required)
 
-1. Ensure **`gcc`** is installed (used by `kryptc` as its C99 native backend):
-   - **Ubuntu / Debian / WSL:** `sudo apt install gcc`
-   - **macOS:** `xcode-select --install`
-   - **Windows:** install MinGW `gcc` (or use WSL)
+The installer downloads the latest prebuilt binary, sets up your `PATH`, and checks for `gcc`:
 
-2. Download the archive for your OS from the [**v0.3.0 Release**](https://github.com/syedaakibhossain-prog/KRYPT/releases/tag/v0.3.0):
-   - **Linux (`x86_64`):** `kryptc-linux-x86_64.tar.gz`
-   - **macOS (`arm64`):** `kryptc-macos-arm64.tar.gz`
-   - **Windows (`x86_64`):** `kryptc-windows-x86_64.zip`
+**Linux / macOS / WSL:**
+```bash
+curl -fsSL https://raw.githubusercontent.com/syedaakibhossain-prog/KRYPT/main/install.sh | sh
+```
 
-3. Extract and add to your `PATH`:
+**Windows (PowerShell):**
+```powershell
+irm https://raw.githubusercontent.com/syedaakibhossain-prog/KRYPT/main/install.ps1 | iex
+```
 
-   **Linux / macOS:**
-   ```bash
-   mkdir -p ~/.local/bin
-   tar -xzf kryptc-*.tar.gz -C ~/.local/bin
-   kryptc --help
-   ```
+Verify your installation:
+```bash
+kryptc --help
+kryptc --version
+```
 
-   **Windows (PowerShell):**
-   ```powershell
-   Expand-Archive .\kryptc-windows-x86_64.zip -DestinationPath "$env:LOCALAPPDATA\kryptc"
-   # Add "$env:LOCALAPPDATA\kryptc" to your User PATH, then verify:
-   kryptc.exe --help
-   ```
+> `kryptc` uses **`gcc`** as its C99 native backend:
+> - **Ubuntu / Debian / WSL:** `sudo apt install gcc`
+> - **macOS:** `xcode-select --install`
+> - **Windows:** `winget install -e --id BrechtSanders.WinLibs.POSIX.UCRT` or `scoop install gcc` (or use WSL)
 
-### Option B: Install via Cargo (Requires Rust + `gcc`)
+### Option B: Manual Archive Download
+
+Download the archive for your OS from [**GitHub Releases**](https://github.com/syedaakibhossain-prog/KRYPT/releases):
+- **Linux (`x86_64`):** `kryptc-linux-x86_64.tar.gz`
+- **macOS (`arm64`):** `kryptc-macos-arm64.tar.gz`
+- **Windows (`x86_64`):** `kryptc-windows-x86_64.zip`
+
+### Option C: Install via Cargo (Requires Rust + `gcc`)
 
 ```bash
 cargo install --git https://github.com/syedaakibhossain-prog/KRYPT.git --tag v0.3.0

@@ -5,8 +5,10 @@ use std::process::{self, Command};
 
 use kryptc::project::{self, KryptManifest};
 
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 fn print_usage() {
-    eprintln!("Krypt Compiler & Package Runner (kryptc v0.3.0)");
+    eprintln!("Krypt Compiler & Package Runner (kryptc v{})", VERSION);
     eprintln!();
     eprintln!("Usage:");
     eprintln!("  kryptc init [name]                  Create a new Krypt project with krypt.toml");
@@ -14,6 +16,10 @@ fn print_usage() {
     eprintln!("  kryptc emit-c [file.kr] [-o out.c]  Compile Krypt source to C99");
     eprintln!("  kryptc build [file.kr] [-o out]     Compile to a native binary via gcc");
     eprintln!("  kryptc run [file.kr]                Compile and immediately execute");
+    eprintln!();
+    eprintln!("Options:");
+    eprintln!("  -h, --help                          Print help");
+    eprintln!("  -V, --version                       Print version");
 }
 
 fn main() {
@@ -26,6 +32,10 @@ fn main() {
     let cmd = args[0].as_str();
     if cmd == "--help" || cmd == "-h" {
         print_usage();
+        return;
+    }
+    if cmd == "--version" || cmd == "-V" {
+        println!("kryptc {}", VERSION);
         return;
     }
 

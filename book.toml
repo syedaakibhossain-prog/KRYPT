@@ -1,0 +1,27 @@
+[book]
+title = "The Krypt Programming Language"
+authors = ["Syed Aakib Hossain"]
+description = "Official documentation for Krypt (kryptc) — a systems programming language inspired by Rust and Python."
+language = "en"
+src = "docs/book-src"
+
+[build]
+build-dir = "book"
+
+[output.html]
+git-repository-url = "https://github.com/syedaakibhossain-prog/KRYPT"
+edit-url-template = "https://github.com/syedaakibhossain-prog/KRYPT/edit/main/docs.md"
+default-theme = "navy"
+preferred-dark-theme = "navy"
+site-url = "/KRYPT/"
+
+[output.html.search]
+enable = true
+limit-results = 30
+teaser-word-count = 30
+use-boolean-and = true
+boost-title = 2
+boost-hierarchy = 1
+boost-paragraph = 1
+expand = true
+heading-split-level = 3

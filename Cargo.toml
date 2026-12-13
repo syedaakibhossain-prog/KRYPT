@@ -3,5 +3,12 @@ name = "kryptc"
 version = "0.3.0"
 edition = "2021"
 description = "Compiler for the Krypt systems programming language (Rust + Python inspired)"
+license = "MIT"
+repository = "https://github.com/syedaakibhossain-prog/KRYPT"
+documentation = "https://syedaakibhossain-prog.github.io/KRYPT/"
+readme = "README.md"
+keywords = ["compiler", "programming-language", "systems", "c99", "krypt"]
+categories = ["compilers", "development-tools"]
+exclude = [".github/", "editors/", "book/"]
 
 [dependencies]
