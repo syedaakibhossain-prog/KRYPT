@@ -401,6 +401,9 @@ impl<'a> Lexer<'a> {
             "mut" => TokenKind::Mut,
             "struct" => TokenKind::Struct,
             "enum" => TokenKind::Enum,
+            "trait" => TokenKind::Trait,
+            "impl" => TokenKind::Impl,
+            "self" => TokenKind::SelfVal,
             "match" => TokenKind::Match,
             "case" => TokenKind::Case,
             "if" => TokenKind::If,
@@ -418,6 +421,9 @@ impl<'a> Lexer<'a> {
             "true" => TokenKind::True,
             "false" => TokenKind::False,
             "as" => TokenKind::As,
+            "unsafe" => TokenKind::Unsafe,
+            "extern" => TokenKind::Extern,
+            "import" => TokenKind::Import,
             _ => TokenKind::Ident(text.to_string()),
         };
 

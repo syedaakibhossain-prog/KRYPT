@@ -1,0 +1,7 @@
+import math
+
+def main() -> i64:
+    let s = math.add(3, 4)
+    println("3 + 4 = {}", s)
+    println("square(7) = {}", math.square(7))
+    return 0

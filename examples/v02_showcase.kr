@@ -1,0 +1,63 @@
+extern "C":
+    def abs(x: i32) -> i32
+
+trait Summarizable:
+    def summary(&self) -> i64
+
+struct Point:
+    x: i64
+    y: i64
+
+impl Point:
+    def origin() -> Point:
+        return Point(x: 0, y: 0)
+
+    def translate(&mut self, dx: i64, dy: i64):
+        self.x += dx
+        self.y += dy
+
+impl Summarizable for Point:
+    def summary(&self) -> i64:
+        return self.x + self.y
+
+struct Pair[A, B]:
+    first: A
+    second: B
+
+def print_summary[T: Summarizable](item: &T):
+    println("Summary = {}", item.summary())
+
+def sum_slice(nums: &[i64]) -> i64:
+    let mut total = 0
+    for n in nums:
+        total += n
+    return total
+
+def main() -> i64:
+    # 1. Methods & Traits & Generics
+    let mut p = Point.origin()
+    p.translate(3, 4)
+    print_summary(&p)
+
+    let pair = Pair[i64, str](first: 42, second: "krypt")
+    println("Pair: ({}, {})", pair.first, pair.second)
+
+    # 2. Vec, Slices, Indexing & Box
+    let mut nums = [10, 20, 30]
+    nums.push(40)
+    nums[0] = 5
+    println("Slice sum = {}", sum_slice(nums.as_slice()))
+
+    let boxed = Box.new(99)
+    println("Boxed value = {}", *boxed)
+
+    # 3. Unsafe raw pointers & C FFI
+    let mut raw_target: i32 = -42
+    let ptr: *mut i32 = &mut raw_target as *mut i32
+    unsafe:
+        let val = *ptr
+        let positive = abs(val)
+        *ptr = positive
+    println("FFI abs(-42) = {}", raw_target)
+
+    return 0

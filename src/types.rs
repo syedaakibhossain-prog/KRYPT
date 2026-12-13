@@ -9,19 +9,27 @@ pub enum Type {
     I16,
     I32,
     I64,
+    Isize,
     U8,
     U16,
     U32,
     U64,
+    Usize,
     F32,
     F64,
     Str,
     OwnedString,
     Ref { is_mut: bool, inner: Box<Type> },
+    RawPtr { is_mut: bool, inner: Box<Type> },
+    Slice(Box<Type>),
+    Vec(Box<Type>),
+    Box(Box<Type>),
     Struct(String),
     Enum(String),
     Option(Box<Type>),
     Result(Box<Type>, Box<Type>),
+    /// Used internally inside generic templates before monomorphization
+    TypeParam(String),
     /// Used internally for unreachable / diverging expressions (`return`, `break`, `continue`)
     Never,
 }
@@ -35,16 +43,25 @@ impl Type {
             | Type::I16
             | Type::I32
             | Type::I64
+            | Type::Isize
             | Type::U8
             | Type::U16
             | Type::U32
             | Type::U64
+            | Type::Usize
             | Type::F32
             | Type::F64
             | Type::Str
+            | Type::RawPtr { .. }
+            | Type::Slice(_)
             | Type::Never => true,
             Type::Ref { is_mut, .. } => !is_mut,
-            Type::OwnedString | Type::Struct(_) | Type::Enum(_) => false,
+            Type::OwnedString
+            | Type::Vec(_)
+            | Type::Box(_)
+            | Type::Struct(_)
+            | Type::Enum(_)
+            | Type::TypeParam(_) => false,
             Type::Option(inner) => inner.is_copy(),
             Type::Result(ok, err) => ok.is_copy() && err.is_copy(),
         }
@@ -57,15 +74,20 @@ impl Type {
                 | Type::I16
                 | Type::I32
                 | Type::I64
+                | Type::Isize
                 | Type::U8
                 | Type::U16
                 | Type::U32
                 | Type::U64
+                | Type::Usize
         )
     }
 
     pub fn is_signed_integer(&self) -> bool {
-        matches!(self, Type::I8 | Type::I16 | Type::I32 | Type::I64)
+        matches!(
+            self,
+            Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::Isize
+        )
     }
 
     pub fn is_float(&self) -> bool {
@@ -76,9 +98,13 @@ impl Type {
         self.is_integer() || self.is_float()
     }
 
-    pub fn needs_drop(&self, structs: &BTreeMap<String, StructInfo>, enums: &BTreeMap<String, EnumInfo>) -> bool {
+    pub fn needs_drop(
+        &self,
+        structs: &BTreeMap<String, StructInfo>,
+        enums: &BTreeMap<String, EnumInfo>,
+    ) -> bool {
         match self {
-            Type::OwnedString => true,
+            Type::OwnedString | Type::Vec(_) | Type::Box(_) => true,
             Type::Struct(name) => structs
                 .get(name)
                 .map(|s| s.fields.iter().any(|(_, ty)| ty.needs_drop(structs, enums)))
@@ -107,10 +133,12 @@ impl Type {
             Type::I16 => "i16".to_string(),
             Type::I32 => "i32".to_string(),
             Type::I64 => "i64".to_string(),
+            Type::Isize => "isize".to_string(),
             Type::U8 => "u8".to_string(),
             Type::U16 => "u16".to_string(),
             Type::U32 => "u32".to_string(),
             Type::U64 => "u64".to_string(),
+            Type::Usize => "usize".to_string(),
             Type::F32 => "f32".to_string(),
             Type::F64 => "f64".to_string(),
             Type::Str => "str".to_string(),
@@ -122,14 +150,53 @@ impl Type {
                     format!("ref_{}", inner.mangle_c_ident())
                 }
             }
-            Type::Struct(n) | Type::Enum(n) => n.clone(),
+            Type::RawPtr { is_mut, inner } => {
+                if *is_mut {
+                    format!("mutptr_{}", inner.mangle_c_ident())
+                } else {
+                    format!("ptr_{}", inner.mangle_c_ident())
+                }
+            }
+            Type::Slice(inner) => format!("Slice_{}", inner.mangle_c_ident()),
+            Type::Vec(inner) => format!("Vec_{}", inner.mangle_c_ident()),
+            Type::Box(inner) => format!("Box_{}", inner.mangle_c_ident()),
+            Type::Struct(n) | Type::Enum(n) => sanitize_c_ident(n),
             Type::Option(inner) => format!("Option_{}", inner.mangle_c_ident()),
             Type::Result(ok, err) => {
                 format!("Result_{}_{}", ok.mangle_c_ident(), err.mangle_c_ident())
             }
+            Type::TypeParam(p) => format!("T_{}", p),
             Type::Never => "never".to_string(),
         }
     }
+
+    pub fn substitute(&self, map: &BTreeMap<String, Type>) -> Type {
+        match self {
+            Type::TypeParam(name) => map.get(name).cloned().unwrap_or_else(|| self.clone()),
+            Type::Ref { is_mut, inner } => Type::Ref {
+                is_mut: *is_mut,
+                inner: Box::new(inner.substitute(map)),
+            },
+            Type::RawPtr { is_mut, inner } => Type::RawPtr {
+                is_mut: *is_mut,
+                inner: Box::new(inner.substitute(map)),
+            },
+            Type::Slice(inner) => Type::Slice(Box::new(inner.substitute(map))),
+            Type::Vec(inner) => Type::Vec(Box::new(inner.substitute(map))),
+            Type::Box(inner) => Type::Box(Box::new(inner.substitute(map))),
+            Type::Option(inner) => Type::Option(Box::new(inner.substitute(map))),
+            Type::Result(ok, err) => {
+                Type::Result(Box::new(ok.substitute(map)), Box::new(err.substitute(map)))
+            }
+            _ => self.clone(),
+        }
+    }
+}
+
+pub fn sanitize_c_ident(s: &str) -> String {
+    s.chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
+        .collect()
 }
 
 impl fmt::Display for Type {
@@ -141,10 +208,12 @@ impl fmt::Display for Type {
             Type::I16 => write!(f, "i16"),
             Type::I32 => write!(f, "i32"),
             Type::I64 => write!(f, "i64"),
+            Type::Isize => write!(f, "isize"),
             Type::U8 => write!(f, "u8"),
             Type::U16 => write!(f, "u16"),
             Type::U32 => write!(f, "u32"),
             Type::U64 => write!(f, "u64"),
+            Type::Usize => write!(f, "usize"),
             Type::F32 => write!(f, "f32"),
             Type::F64 => write!(f, "f64"),
             Type::Str => write!(f, "str"),
@@ -156,9 +225,20 @@ impl fmt::Display for Type {
                     write!(f, "&{}", inner)
                 }
             }
+            Type::RawPtr { is_mut, inner } => {
+                if *is_mut {
+                    write!(f, "*mut {}", inner)
+                } else {
+                    write!(f, "*{}", inner)
+                }
+            }
+            Type::Slice(inner) => write!(f, "&[{}]", inner),
+            Type::Vec(inner) => write!(f, "Vec[{}]", inner),
+            Type::Box(inner) => write!(f, "Box[{}]", inner),
             Type::Struct(name) | Type::Enum(name) => write!(f, "{}", name),
             Type::Option(inner) => write!(f, "Option[{}]", inner),
             Type::Result(ok, err) => write!(f, "Result[{}, {}]", ok, err),
+            Type::TypeParam(name) => write!(f, "{}", name),
             Type::Never => write!(f, "!"),
         }
     }
@@ -185,6 +265,8 @@ pub struct VariantInfo {
 #[derive(Debug, Clone)]
 pub struct FnSig {
     pub name: String,
+    pub is_unsafe: bool,
+    pub is_extern: bool,
     pub params: Vec<(String, Type)>,
     pub return_type: Type,
 }
