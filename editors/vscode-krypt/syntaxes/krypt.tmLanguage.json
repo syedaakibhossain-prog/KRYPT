@@ -1,0 +1,149 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Krypt",
+  "scopeName": "source.krypt",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#strings" },
+    { "include": "#declarations" },
+    { "include": "#keywords" },
+    { "include": "#types" },
+    { "include": "#builtins" },
+    { "include": "#numbers" },
+    { "include": "#operators" },
+    { "include": "#calls" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.number-sign.krypt",
+          "match": "#.*$"
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.double.krypt",
+          "begin": "\"",
+          "end": "\"",
+          "patterns": [
+            {
+              "name": "constant.character.escape.krypt",
+              "match": "\\\\[nrt\\\\\"0]"
+            },
+            {
+              "name": "constant.other.placeholder.krypt",
+              "match": "\\{\\}"
+            }
+          ]
+        }
+      ]
+    },
+    "declarations": {
+      "patterns": [
+        {
+          "match": "\\b(def)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "keyword.declaration.function.krypt" },
+            "2": { "name": "entity.name.function.krypt" }
+          }
+        },
+        {
+          "match": "\\b(struct|enum|trait)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "keyword.declaration.type.krypt" },
+            "2": { "name": "entity.name.type.krypt" }
+          }
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.krypt",
+          "match": "\\b(if|elif|else|match|case|while|for|in|break|continue|return)\\b"
+        },
+        {
+          "name": "keyword.other.krypt",
+          "match": "\\b(def|let|mut|struct|enum|trait|impl|unsafe|extern|import|as)\\b"
+        },
+        {
+          "name": "keyword.operator.logical.krypt",
+          "match": "\\b(and|or|not)\\b"
+        },
+        {
+          "name": "variable.language.self.krypt",
+          "match": "\\b(self|Self)\\b"
+        },
+        {
+          "name": "constant.language.boolean.krypt",
+          "match": "\\b(true|false)\\b"
+        }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "name": "storage.type.primitive.krypt",
+          "match": "\\b(i8|i16|i32|i64|isize|u8|u16|u32|u64|usize|f32|f64|bool|str)\\b"
+        },
+        {
+          "name": "support.type.builtin.krypt",
+          "match": "\\b(String|Option|Result|Vec|Box)\\b"
+        },
+        {
+          "name": "constant.language.enum.krypt",
+          "match": "\\b(Some|None|Ok|Err)\\b"
+        }
+      ]
+    },
+    "builtins": {
+      "patterns": [
+        {
+          "name": "support.function.builtin.krypt",
+          "match": "\\b(println|print|assert)\\b"
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.hex.krypt",
+          "match": "\\b0[xX][0-9a-fA-F_]+\\b"
+        },
+        {
+          "name": "constant.numeric.binary.krypt",
+          "match": "\\b0[bB][01_]+\\b"
+        },
+        {
+          "name": "constant.numeric.float.krypt",
+          "match": "\\b[0-9][0-9_]*\\.[0-9][0-9_]*\\b"
+        },
+        {
+          "name": "constant.numeric.integer.krypt",
+          "match": "\\b[0-9][0-9_]*\\b"
+        }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        {
+          "name": "keyword.operator.krypt",
+          "match": "(->|=>|\\.\\.=|\\.\\.|==|!=|<=|>=|\\+=|-=|\\*=|/=|&mut|\\*mut|[+\\-*/%=<>|&*])"
+        }
+      ]
+    },
+    "calls": {
+      "patterns": [
+        {
+          "match": "\\b([A-Za-z_][A-Za-z0-9_]*)\\s*(?=\\()",
+          "captures": {
+            "1": { "name": "entity.name.function.call.krypt" }
+          }
+        }
+      ]
+    }
+  }
+}

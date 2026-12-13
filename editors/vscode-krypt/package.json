@@ -1,0 +1,35 @@
+{
+  "name": "krypt-lang",
+  "displayName": "Krypt Language",
+  "description": "Syntax highlighting and editor support for the Krypt systems programming language (.kr)",
+  "version": "0.2.0",
+  "publisher": "krypt-lang",
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "krypt",
+        "aliases": [
+          "Krypt",
+          "krypt"
+        ],
+        "extensions": [
+          ".kr"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "krypt",
+        "scopeName": "source.krypt",
+        "path": "./syntaxes/krypt.tmLanguage.json"
+      }
+    ]
+  }
+}
