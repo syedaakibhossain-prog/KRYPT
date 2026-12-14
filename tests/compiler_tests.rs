@@ -510,3 +510,295 @@ def main():
     );
 }
 
+#[test]
+fn compiles_at_test_runner() {
+    let src = r#"
+def add(a: i64, b: i64) -> i64:
+    return a + b
+
+@test
+def test_addition():
+    assert(add(2, 3) == 5, "2 + 3 == 5")
+
+@test
+def test_result_ok() -> Result[(), str]:
+    assert(add(10, -4) == 6, "10 - 4 == 6")
+    return Ok(())
+"#;
+    let c = kryptc::compile_to_c_tests(src).expect("should compile @test functions");
+    assert!(c.contains("running 2 test(s)"));
+    assert!(c.contains("test test_addition ... "));
+    assert!(c.contains("test test_result_ok ... "));
+    assert!(c.contains("test result:"));
+}
+
+#[test]
+fn rejects_test_with_parameters() {
+    let src = r#"
+@test
+def bad_test(x: i64):
+    assert(x == 0, "nope")
+"#;
+    let err = check_source(src).expect_err("expected @test param error");
+    assert!(
+        err.message.contains("cannot take parameters"),
+        "unexpected error: {}",
+        err.message
+    );
+}
+
+#[test]
+fn compiles_hashmap_and_string_helpers() {
+    let src = r#"
+def main():
+    let mut scores: HashMap[str, i64] = HashMap.new()
+    scores.insert("alice", 10)
+    scores.insert("bob", 20)
+    assert(scores.len() == 2, "len 2")
+    assert(scores.contains_key("alice"), "has alice")
+    match scores.get("bob"):
+        case Some(v):
+            assert(v == 20, "bob == 20")
+        case None:
+            assert(false, "missing bob")
+    let removed = scores.remove("alice")
+    match removed:
+        case Some(v):
+            assert(v == 10, "removed 10")
+        case None:
+            assert(false, "expected removed value")
+
+    let mut owned_map = HashMap[String, i64].new()
+    owned_map.insert(String.from("krypt"), 3)
+    assert(owned_map.contains_key("krypt"), "lookup String key by str")
+
+    let raw = "  hello,krypt,world  "
+    let clean = raw.trim()
+    assert(clean.starts_with("hello"), "starts_with")
+    assert(clean.ends_with("world"), "ends_with")
+    assert(clean.contains("krypt"), "contains")
+    let parts = clean.split(",")
+    assert(parts.len() == 3, "split into 3 parts")
+    println("first part = {}", parts.at(0))
+"#;
+    let c = compile_to_c(src).expect("should compile HashMap and string helpers");
+    assert!(c.contains("HashMap_str_i64"));
+    assert!(c.contains("HashMap_String_i64"));
+    assert!(c.contains("krypt_str_trim"));
+    assert!(c.contains("krypt_str_split"));
+}
+
+#[test]
+fn rejects_unhashable_hashmap_key() {
+    let src = r#"
+def main():
+    let mut m = HashMap[f64, i64].new()
+    m.insert(1.5, 2)
+"#;
+    let err = check_source(src).expect_err("expected unhashable key error");
+    assert!(
+        err.message.contains("must be an integer, bool, str, or String"),
+        "unexpected error: {}",
+        err.message
+    );
+}
+
+#[test]
+fn compiles_closures_captures_and_fn_values() {
+    let src = r#"
+def double(x: i64) -> i64:
+    return x * 2
+
+def apply(f: fn(i64) -> i64, val: i64) -> i64:
+    return f(val)
+
+def main():
+    assert(apply(double, 21) == 42, "named fn as value")
+
+    let factor = 3
+    let scale: fn(i64) -> i64 = |x: i64| x * factor
+    assert(scale(7) == 21, "capturing closure")
+
+    let nums = [1, 2, 3, 4, 5]
+    let mapped = nums.map(|x| x * factor)
+    let evens = mapped.filter(|x| x % 2 == 0)
+    assert(evens.len() == 2, "2 even scaled elements")
+    assert(evens.any(|x| x == 6), "has 6")
+    assert(evens.all(|x| x > 0), "all positive")
+    evens.for_each(|x| println("even = {}", x))
+"#;
+    let c = compile_to_c(src).expect("should compile closures and higher-order Vec methods");
+    assert!(c.contains("_kr_wrap_double"));
+    assert!(c.contains("_kr_clos_"));
+    assert!(c.contains("_kr_env_"));
+}
+
+#[test]
+fn rejects_returning_capturing_closure() {
+    let src = r#"
+def make_adder(k: i64) -> fn(i64) -> i64:
+    return |x| x + k
+
+def main():
+    return
+"#;
+    let err = check_source(src).expect_err("expected escaping capture error");
+    assert!(
+        err.message.contains("captures local variables"),
+        "unexpected error: {}",
+        err.message
+    );
+}
+
+#[test]
+fn rejects_capturing_non_copy_value() {
+    let src = r#"
+def main():
+    let s = String.from("owned")
+    let f = |x: i64| s.len() + x
+    println("{}", f(1))
+"#;
+    let err = check_source(src).expect_err("expected non-Copy capture error");
+    assert!(
+        err.message.contains("non-Copy"),
+        "unexpected error: {}",
+        err.message
+    );
+}
+
+#[test]
+fn formats_source_cleanly() {
+    let messy = "def add(a:i64,b:i64)->i64:   \r\n  return a+b  # sum  \r\n\r\n\r\ndef main():\r\n  let xs=[1,2,3]\r\n  println(\"a,b=1\",xs[0])\r\n";
+    let formatted = kryptc::fmt::format_source(messy).expect("should format valid krypt source");
+    assert!(formatted.contains("def add(a: i64, b: i64) -> i64:"));
+    assert!(formatted.contains("    return a+b  # sum"));
+    assert!(formatted.contains("    let xs = [1, 2, 3]"));
+    assert!(formatted.contains("    println(\"a,b=1\", xs[0])"));
+    // Idempotent
+    let second = kryptc::fmt::format_source(&formatted).expect("formatted output should remain valid");
+    assert_eq!(formatted, second);
+}
+
+#[test]
+fn compiles_dyn_trait_dispatch() {
+    let src = r#"
+trait Printable:
+    def label(&self) -> str
+
+struct Dog:
+    age: i64
+
+struct Cat:
+    lives: i64
+
+impl Printable for Dog:
+    def label(&self) -> str:
+        return "dog"
+
+impl Printable for Cat:
+    def label(&self) -> str:
+        return "cat"
+
+def show(p: &dyn Printable):
+    println("{}", p.label())
+
+def main():
+    let d = Dog(age: 3)
+    let c = Cat(lives: 9)
+    show(&d)
+    let items: Vec[&dyn Printable] = [&d, &c]
+    for it in items:
+        println("{}", it.label())
+"#;
+    let c = compile_to_c(src).expect("should compile dyn Trait");
+    assert!(c.contains("struct VTable_Printable"));
+    assert!(c.contains("kr_Dyn_Printable"));
+    assert!(c.contains("_kr_vt_Printable_Dog"));
+    assert!(c.contains("_kr_vt_Printable_Cat"));
+    assert!(c.contains("_kr_dyn_thunk_Printable_Dog_label"));
+}
+
+#[test]
+fn rejects_unimplemented_dyn_trait_coercion() {
+    let src = r#"
+trait Printable:
+    def show(&self)
+
+struct Rock:
+    mass: i64
+
+def render(p: &dyn Printable):
+    p.show()
+
+def main():
+    let r = Rock(mass: 5)
+    render(&r)
+"#;
+    let err = check_source(src).expect_err("expected missing trait impl error");
+    assert!(
+        err.message.contains("does not implement trait"),
+        "unexpected error: {}",
+        err.message
+    );
+}
+
+#[test]
+fn rejects_mut_method_on_immut_dyn_trait() {
+    let src = r#"
+trait Counter:
+    def inc(&mut self)
+
+struct Tally:
+    n: i64
+
+impl Counter for Tally:
+    def inc(&mut self):
+        self.n += 1
+
+def bad(c: &dyn Counter):
+    c.inc()
+
+def main():
+    let t = Tally(n: 0)
+    bad(&t)
+"#;
+    let err = check_source(src).expect_err("expected mutability error on &dyn Counter");
+    assert!(
+        err.message.contains("&mut self"),
+        "unexpected error: {}",
+        err.message
+    );
+}
+
+#[test]
+fn lsp_initialize_diagnostics_and_hover() {
+    let mut srv = kryptc::lsp::LspServer::new();
+    let (init_resp, exit) = srv.handle_message(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#);
+    assert!(!exit);
+    assert_eq!(init_resp.len(), 1);
+    assert!(init_resp[0].contains("hoverProvider"));
+
+    let valid_doc = r#"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///test.kr","text":"def main():\n    let count = 42\n    println(\"{}\", count)\n"}}}"#;
+    let (diags_ok, _) = srv.handle_message(valid_doc);
+    assert_eq!(diags_ok.len(), 1);
+    assert!(diags_ok[0].contains("\"diagnostics\":[]"));
+
+    // Hover on `count` (line 1, character 9)
+    let hover_req = r#"{"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{"textDocument":{"uri":"file:///test.kr"},"position":{"line":1,"character":9}}}"#;
+    let (hover_resp, _) = srv.handle_message(hover_req);
+    assert_eq!(hover_resp.len(), 1);
+    assert!(hover_resp[0].contains("i64"), "unexpected hover: {}", hover_resp[0]);
+
+    // Invalid code produces diagnostic
+    let bad_doc = r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///test.kr"},"contentChanges":[{"text":"def main():\n    let x: i64 = \"oops\"\n"}]}}"#;
+    let (diags_err, _) = srv.handle_message(bad_doc);
+    assert_eq!(diags_err.len(), 1);
+    assert!(diags_err[0].contains("type mismatch"));
+
+    let (_, exit_now) = srv.handle_message(r#"{"jsonrpc":"2.0","method":"exit"}"#);
+    assert!(exit_now);
+}
+
+
+
+

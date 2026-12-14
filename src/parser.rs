@@ -71,6 +71,33 @@ impl<'a> Parser<'a> {
         while !matches!(self.current().kind, TokenKind::Eof) {
             let item = match self.current().kind {
                 TokenKind::Import => Item::Import(self.parse_import()?),
+                TokenKind::At => {
+                    self.advance();
+                    let (attr, aspan) = self.expect_ident("decorator name")?;
+                    if attr != "test" {
+                        return Err(Diagnostic::error(
+                            format!("unknown decorator '@{}'; only '@test' is supported", attr),
+                            aspan,
+                        ));
+                    }
+                    self.expect(&TokenKind::Newline, "newline after '@test'")?;
+                    self.skip_newlines();
+                    let mut f = if matches!(self.current().kind, TokenKind::Unsafe)
+                        && matches!(self.peek_kind(1), TokenKind::Def)
+                    {
+                        self.advance();
+                        self.parse_fn(true, false)?
+                    } else if matches!(self.current().kind, TokenKind::Def) {
+                        self.parse_fn(false, false)?
+                    } else {
+                        return Err(Diagnostic::error(
+                            "expected 'def' after '@test'",
+                            self.current().span,
+                        ));
+                    };
+                    f.is_test = true;
+                    Item::Fn(f)
+                }
                 TokenKind::Def => Item::Fn(self.parse_fn(false, false)?),
                 TokenKind::Unsafe => {
                     if matches!(self.peek_kind(1), TokenKind::Def) {
@@ -427,6 +454,7 @@ impl<'a> Parser<'a> {
             name,
             generics,
             is_unsafe,
+            is_test: false,
             receiver,
             params,
             return_type,
@@ -574,6 +602,46 @@ impl<'a> Parser<'a> {
                     span: tok.span.merge(end),
                 })
             }
+            TokenKind::Fn => {
+                self.advance();
+                self.expect(&TokenKind::LParen, "'(' after 'fn'")?;
+                let mut params = Vec::new();
+                if !matches!(self.current().kind, TokenKind::RParen) {
+                    loop {
+                        params.push(self.parse_type()?);
+                        if matches!(self.current().kind, TokenKind::Comma) {
+                            self.advance();
+                            if matches!(self.current().kind, TokenKind::RParen) {
+                                break;
+                            }
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                let rparen = self.expect(&TokenKind::RParen, "')'")?.span;
+                let (ret, end) = if matches!(self.current().kind, TokenKind::Arrow) {
+                    self.advance();
+                    let r = self.parse_type()?;
+                    let s = r.span;
+                    (r, s)
+                } else {
+                    (
+                        TypeExpr {
+                            kind: TypeExprKind::Unit,
+                            span: rparen,
+                        },
+                        rparen,
+                    )
+                };
+                Ok(TypeExpr {
+                    kind: TypeExprKind::Fn {
+                        params,
+                        ret: Box::new(ret),
+                    },
+                    span: tok.span.merge(end),
+                })
+            }
             TokenKind::Amp => {
                 self.advance();
                 if matches!(self.current().kind, TokenKind::LBracket) {
@@ -632,6 +700,14 @@ impl<'a> Parser<'a> {
                 Ok(TypeExpr {
                     kind: TypeExprKind::Named(name, args),
                     span: tok.span.merge(end),
+                })
+            }
+            TokenKind::Dyn => {
+                self.advance();
+                let (tname, tspan) = self.expect_ident("trait name after 'dyn'")?;
+                Ok(TypeExpr {
+                    kind: TypeExprKind::DynTrait(tname),
+                    span: tok.span.merge(tspan),
                 })
             }
             _ => Err(Diagnostic::error(
@@ -1433,6 +1509,51 @@ impl<'a> Parser<'a> {
                 let end = self.expect(&TokenKind::RBracket, "']'")?.span;
                 Ok(Expr {
                     kind: ExprKind::VecLit(elements),
+                    span: tok.span.merge(end),
+                })
+            }
+            TokenKind::Pipe => {
+                self.advance();
+                let mut params = Vec::new();
+                if !matches!(self.current().kind, TokenKind::Pipe) {
+                    loop {
+                        let (pname, _) = self.expect_ident("closure parameter name")?;
+                        let pty = if matches!(self.current().kind, TokenKind::Colon) {
+                            self.advance();
+                            Some(self.parse_type()?)
+                        } else {
+                            None
+                        };
+                        params.push((pname, pty));
+                        if matches!(self.current().kind, TokenKind::Comma) {
+                            self.advance();
+                            if matches!(self.current().kind, TokenKind::Pipe) {
+                                break;
+                            }
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                self.expect(&TokenKind::Pipe, "'|'")?;
+                let ret = if matches!(self.current().kind, TokenKind::Arrow) {
+                    self.advance();
+                    let r = self.parse_type()?;
+                    if matches!(self.current().kind, TokenKind::Colon) {
+                        self.advance();
+                    }
+                    Some(r)
+                } else {
+                    None
+                };
+                let body = self.parse_expr()?;
+                let end = body.span;
+                Ok(Expr {
+                    kind: ExprKind::Closure {
+                        params,
+                        ret,
+                        body: Box::new(body),
+                    },
                     span: tok.span.merge(end),
                 })
             }

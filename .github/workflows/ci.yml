@@ -32,4 +32,11 @@ jobs:
           cargo run -- run examples/shapes.kr
           cargo run -- run examples/v02_showcase.kr
           cargo run -- run examples/file_tool.kr
+          cargo run -- run examples/hashmap_and_tests.kr
+          cargo run -- test examples/hashmap_and_tests.kr
+          cargo run -- run examples/closures_and_hof.kr
+          cargo run -- test examples/closures_and_hof.kr
+          cargo run -- run examples/dyn_traits.kr
+          cargo run -- test examples/dyn_traits.kr
+          cargo run -- fmt --check examples/dyn_traits.kr
           (cd examples/modules_demo && cargo run --manifest-path ../../Cargo.toml -- run)

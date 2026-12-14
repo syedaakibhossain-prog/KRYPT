@@ -1,4 +1,4 @@
-# The Krypt Programming Language — Official Documentation (v0.3)
+# The Krypt Programming Language — Official Documentation (v0.3.5)
 
 Welcome to **Krypt** (`.kr`) — a statically typed, compiled systems programming language that pairs **Python's clean, indentation-based syntax** with **Rust's ownership, simplified borrowing, algebraic data types, and zero-garbage-collector memory safety**.
 
@@ -21,12 +21,13 @@ Welcome to **Krypt** (`.kr`) — a statically typed, compiled systems programmin
 13. [Strings & Built-in Functions](#13-strings--built-in-functions)
 14. [Compiler Diagnostics & Common Errors](#14-compiler-diagnostics--common-errors)
 15. [Methods & `impl` Blocks](#15-methods--impl-blocks)
-16. [Collections & Memory Primitives (`Vec`, `&[T]`, `Box`)](#16-collections--memory-primitives-vec-t-box)
+16. [Collections & Memory Primitives (`Vec`, `&[T]`, `Box`, `HashMap`)](#16-collections--memory-primitives-vec-t-box-hashmap)
 17. [Traits & Generics](#17-traits--generics)
 18. [Low-Level Systems & C FFI (`unsafe`, Raw Pointers, `extern "C"`)](#18-low-level-systems--c-ffi-unsafe-raw-pointers-extern-c)
 19. [Modules & `krypt.toml` Projects](#19-modules--krypttoml-projects)
 20. [Core Standard Library (`std.fs`, `std.io`, `std.env`) & `?` Operator](#20-core-standard-library-stdfs-stdio-stdenv---operator)
-21. [Complete Examples & Roadmap](#21-complete-examples--roadmap)
+21. [Closures, Function Types & Higher-Order Methods](#21-closures-function-types--higher-order-methods)
+22. [Complete Examples & Roadmap](#22-complete-examples--roadmap)
 
 ---
 
@@ -74,9 +75,29 @@ Krypt is an **Ahead-of-Time (AOT)** compiled language. Unlike Python, there is n
 - **macOS:** `xcode-select --install`
 - **Windows:** install MinGW `gcc` (or use WSL)
 
-### Option A: Prebuilt Binary (No Rust Required)
+### Option A: One-Line Installer (Recommended — Only `gcc` Required)
 
-Download the latest release archive from [GitHub Releases (`v0.3.0`)](https://github.com/syedaakibhossain-prog/KRYPT/releases/tag/v0.3.0):
+The installer downloads the latest prebuilt binary from [GitHub Releases](https://github.com/syedaakibhossain-prog/KRYPT/releases), sets up your `PATH`, and checks for `gcc`:
+
+**Linux / macOS / WSL:**
+```bash
+curl -fsSL https://raw.githubusercontent.com/syedaakibhossain-prog/KRYPT/main/install.sh | sh
+```
+
+**Windows (PowerShell):**
+```powershell
+irm https://raw.githubusercontent.com/syedaakibhossain-prog/KRYPT/main/install.ps1 | iex
+```
+
+Verify your installation:
+```bash
+kryptc --help
+kryptc --version
+```
+
+### Option B: Manual Archive Download (No Rust Required)
+
+Download the release archive for your OS from [GitHub Releases (`v0.3.5`)](https://github.com/syedaakibhossain-prog/KRYPT/releases/tag/v0.3.5):
 
 | Platform | Archive |
 |----------|---------|
@@ -99,11 +120,11 @@ Expand-Archive .\kryptc-windows-x86_64.zip -DestinationPath "$env:LOCALAPPDATA\k
 kryptc.exe --help
 ```
 
-### Option B: Install from Source with Cargo
+### Option C: Install from Source with Cargo
 
 ```bash
 # Install directly from GitHub
-cargo install --git https://github.com/syedaakibhossain-prog/KRYPT.git --tag v0.3.0
+cargo install --git https://github.com/syedaakibhossain-prog/KRYPT.git --tag v0.3.5
 
 # Or build from a local clone
 cargo build --release
@@ -118,6 +139,10 @@ cargo build --release
 | `kryptc emit-c [file.kr] [-o out.c]` | Prints or writes the generated C99 source code |
 | `kryptc build [file.kr] [-o out]` | Compiles to a native executable via `gcc` (linking `krypt.toml` libs/flags) |
 | `kryptc run [file.kr]` | Compiles to a temporary native binary and runs it immediately |
+| `kryptc test [file.kr]` | Compiles and runs all `@test` functions |
+| `kryptc fmt [file.kr] [--check]` | Formats `.kr` source files (or checks formatting in CI) |
+| `kryptc lsp` | Runs the built-in Language Server Protocol server over stdio |
+| `kryptc --version` (`-V`) | Prints the installed `kryptc` version |
 
 During compiler development you can also invoke commands directly through Cargo:
 
@@ -200,10 +225,10 @@ Supported string escape sequences: `\n`, `\r`, `\t`, `\\`, `\"`, `\0`.
 ### Reserved Keywords
 
 ```text
-def     let     mut     struct  enum    trait   impl
-self    match   case    if      elif    else    while
-for     in      break   continue return and     or
-not     true    false   as      unsafe  extern  import
+def     fn      let     mut     struct  enum    trait   impl
+dyn     self    match   case    if      elif    else    while
+for     in      break   continue return and     or      not
+true    false   as      unsafe  extern  import
 ```
 
 ---
@@ -248,6 +273,8 @@ error: cannot assign to immutable variable 'x'
 | `Vec[T]` | Growable heap array | `Vec_T` | **No** (Moves) |
 | `&[T]` | Borrowed contiguous slice | `Slice_T` | Yes |
 | `Box[T]` | Owned heap allocation | `T*` (`Box_T`) | **No** (Moves) |
+| `HashMap[K, V]` | Open-addressed hash table | `HashMap_K_V` | **No** (Moves) |
+| `fn(T1, T2) -> R` | First-class function / closure | `Fn_...` (fat ptr) | Yes |
 | `Option[T]` | Optional value (`Some(v)` / `None`) | Tagged struct | If `T` is `Copy` |
 | `Result[T, E]` | Success or error (`Ok(v)` / `Err(e)`) | Tagged union | If `T` and `E` are `Copy` |
 
@@ -558,6 +585,11 @@ At the end of every lexical block (or before `return`, `break`, or `continue`), 
 | `s.as_str()` | `String`, `&String` | `str` | Borrows underlying C string view |
 | `s.clone()` | `String`, `&String` | `String` | Allocates an independent deep copy |
 | `s.push_str(suffix: str)` | `mut String`, `&mut String` | `()` | Appends `suffix` in place, reallocating if needed |
+| `s.contains(sub)` | `str`, `String`, `&str`, `&String` | `bool` | Returns `true` if `sub` occurs in `s` |
+| `s.starts_with(prefix)` | `str`, `String`, `&str`, `&String` | `bool` | Checks whether `s` starts with `prefix` |
+| `s.ends_with(suffix)` | `str`, `String`, `&str`, `&String` | `bool` | Checks whether `s` ends with `suffix` |
+| `s.trim()` | `str`, `String`, `&str`, `&String` | `String` | Trims leading/trailing ASCII whitespace |
+| `s.split(delim)` | `str`, `String`, `&str`, `&String` | `Vec[String]` | Splits `s` by `delim` into a `Vec[String]` |
 
 ### Built-in Functions
 
@@ -625,7 +657,7 @@ Inside `impl` and `trait`, `Self` refers to the implementing type.
 
 ---
 
-## 16. Collections & Memory Primitives (`Vec`, `&[T]`, `Box`)
+## 16. Collections & Memory Primitives (`Vec`, `&[T]`, `Box`, `HashMap`)
 
 ### `Vec[T]` (Dynamic Heap Array)
 
@@ -668,6 +700,26 @@ assert(*b == 42, "deref Box")
 let val = b.into_inner()  # Moves value out and frees the Box
 ```
 
+### `HashMap[K, V]` (Hash Table)
+
+An owned hash map supporting integer, `bool`, `str`, and `String` keys:
+
+```krypt
+let mut scores: HashMap[str, i64] = HashMap.new()
+scores.insert("alice", 10)
+assert(scores.contains_key("alice"), "key present")
+
+match scores.get("alice"):
+    case Some(v):
+        println("alice = {}", v)
+    case None:
+        println("not found")
+
+let removed = scores.remove("alice")
+```
+
+For `HashMap[String, V]`, lookup methods (`.get()`, `.contains_key()`, `.remove()`) also accept `str` or `&String` without moving the key.
+
 ---
 
 ## 17. Traits & Generics
@@ -691,6 +743,43 @@ def print_summary[T: Summarizable](item: &T):
 ```
 
 Multiple trait bounds can be combined with `+` (e.g., `[T: Printable + Clone]`).
+
+### Dynamic Dispatch (`&dyn Trait` / `&mut dyn Trait`)
+
+When you need heterogeneous collections or runtime polymorphism without monomorphizing per concrete type, borrow concrete values behind a trait object reference (`&dyn Trait` or `&mut dyn Trait`):
+
+```krypt
+trait Describable:
+    def describe(&self) -> str
+
+struct Server:
+    port: i64
+
+struct Worker:
+    id: i64
+
+impl Describable for Server:
+    def describe(&self) -> str:
+        return "http-server"
+
+impl Describable for Worker:
+    def describe(&self) -> str:
+        return "bg-worker"
+
+def inspect(item: &dyn Describable):
+    println("{}", item.describe())
+
+def main():
+    let srv = Server(port: 8080)
+    let wrk = Worker(id: 1)
+    inspect(&srv)
+
+    let items: Vec[&dyn Describable] = [&srv, &wrk]
+    for it in items:
+        println("{}", it.describe())
+```
+
+Under the hood, `&dyn Trait` lowers to a compact fat pointer (`{ data*, vtable* }`) in C99. Traits used with `dyn` require object-safe `&self` or `&mut self` methods (no `Self` in method parameters or return types).
 
 ---
 
@@ -740,7 +829,7 @@ Run `kryptc init my_app` to scaffold a project:
 ```toml
 [package]
 name = "my_app"
-version = "0.2.0"
+version = "0.3.0"
 entry = "src/main.kr"
 
 [build]
@@ -794,9 +883,64 @@ def main() -> Result[(), str]:
 | `std.env.args()` | `() -> Vec[String]` | Returns command-line arguments (`args.at(0)` is the executable) |
 | `std.env.var(name)` | `(str \| &String) -> Option[String]` | Reads an environment variable if present |
 
+### Built-in `@test` Runner (`kryptc test`)
+
+Mark zero-parameter functions (returning `()` or `Result[(), str/String]`) with `@test` and execute them with `kryptc test`:
+
+```krypt
+@test
+def test_math():
+    assert(2 + 2 == 4, "basic arithmetic")
+
+@test
+def test_fallible() -> Result[(), str]:
+    let _text = std.fs.read_to_string("krypt.toml")?
+    return Ok(())
+```
+
 ---
 
-## 21. Complete Examples & Roadmap
+## 21. Closures, Function Types & Higher-Order Methods
+
+### Function Types (`fn(...) -> ...`) & Lambdas (`|...| ...`)
+
+Pass named functions (`def`) or inline closures (`|x| expr`) as first-class values:
+
+```krypt
+def double(x: i64) -> i64:
+    return x * 2
+
+def apply(f: fn(i64) -> i64, val: i64) -> i64:
+    return f(val)
+
+def main():
+    assert(apply(double, 21) == 42, "named fn")
+
+    let factor = 3
+    let scale: fn(i64) -> i64 = |x: i64| x * factor
+    println("scaled = {}", scale(7))
+```
+
+Closures may capture outer `Copy` values (`i64`, `bool`, `str`, `&T`) by value on the stack with zero heap allocation. To guarantee memory safety without a GC, closures that capture local variables cannot be returned from their enclosing function.
+
+### Higher-Order Methods on `Vec[T]` & `&[T]`
+
+| Method | Signature | Description |
+|--------|-----------|-------------|
+| `.map(f)` | `fn(T) -> U` → `Vec[U]` | Transforms each element into a new `Vec[U]` |
+| `.filter(pred)` | `fn(T) -> bool` → `Vec[T]` | Keeps elements where `pred` returns `true` |
+| `.any(pred)` | `fn(T) -> bool` → `bool` | Short-circuiting check if any element matches |
+| `.all(pred)` | `fn(T) -> bool` → `bool` | Short-circuiting check if all elements match |
+| `.for_each(f)` | `fn(T) -> ()` → `()` | Calls `f` for every element |
+
+```krypt
+let nums = [1, 2, 3, 4, 5]
+let evens = nums.filter(|x| x % 2 == 0).map(|x| x * 10)
+```
+
+---
+
+## 22. Complete Examples & Roadmap
 
 ### Complete Example: Ownership, Borrowing & ADTs
 
@@ -839,9 +983,20 @@ Look at the other runnable examples in [`examples/`](examples/):
 - [`examples/shapes.kr`](examples/shapes.kr) — `struct`, `enum`, `Result[f64, str]`, pattern destructuring
 - [`examples/v02_showcase.kr`](examples/v02_showcase.kr) — Methods/`impl`, traits, generics, `Vec`, slices, `Box`, `unsafe` & C FFI
 - [`examples/file_tool.kr`](examples/file_tool.kr) — `std.fs`, `std.io`, `std.env`, `?` error propagation, and `Result` `main()`
+- [`examples/hashmap_and_tests.kr`](examples/hashmap_and_tests.kr) — `HashMap[K, V]`, string helpers, and `@test` functions
+- [`examples/closures_and_hof.kr`](examples/closures_and_hof.kr) — `fn(...)` types, capturing closures, `.map()`, `.filter()`, `.any()`, `.all()`
+- [`examples/dyn_traits.kr`](examples/dyn_traits.kr) — `dyn Trait` fat-pointer vtable dispatch and `Vec[&dyn Trait]`
 - [`examples/modules_demo/`](examples/modules_demo/) — Multi-file `import` + `krypt.toml` project
 
-### Planned Roadmap (Beyond v0.3)
+### Formatting & Language Server (`kryptc fmt` & `kryptc lsp`)
 
-- **v0.3+**: Closures & lambdas, `kryptc test` runner, `kryptc fmt`, `HashMap[K, V]`, `dyn Trait`, and VS Code LSP (`kryptc lsp`).
-- **v0.4**: Direct native backend option (Cranelift / LLVM) alongside C99 output.
+- **Formatter (`kryptc fmt`)**: Normalizes indentation to 4 spaces, strips trailing whitespace, standardizes operator/comma/colon spacing, and preserves strings and `#` comments (`--check` exits non-zero if changes are needed):
+  ```bash
+  kryptc fmt src/main.kr
+  kryptc fmt --check examples/dyn_traits.kr
+  ```
+- **Built-in LSP (`kryptc lsp`)**: Starts a zero-dependency Language Server over standard I/O (`textDocument/publishDiagnostics` and type/signature `textDocument/hover` for IDE integrations).
+
+### Planned Roadmap (Beyond v0.3.5)
+
+- **v0.4**: Direct native backend option (Cranelift / LLVM) alongside C99 output, macro system, and full VS Code LSP client wiring.

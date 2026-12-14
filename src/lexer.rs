@@ -397,11 +397,13 @@ impl<'a> Lexer<'a> {
         let text = &self.src[start..self.pos];
         let kind = match text {
             "def" => TokenKind::Def,
+            "fn" => TokenKind::Fn,
             "let" => TokenKind::Let,
             "mut" => TokenKind::Mut,
             "struct" => TokenKind::Struct,
             "enum" => TokenKind::Enum,
             "trait" => TokenKind::Trait,
+            "dyn" => TokenKind::Dyn,
             "impl" => TokenKind::Impl,
             "self" => TokenKind::SelfVal,
             "match" => TokenKind::Match,
@@ -440,6 +442,7 @@ impl<'a> Lexer<'a> {
             b':' => TokenKind::Colon,
             b',' => TokenKind::Comma,
             b'?' => TokenKind::Question,
+            b'@' => TokenKind::At,
             b'(' => {
                 self.paren_depth += 1;
                 TokenKind::LParen
@@ -458,6 +461,7 @@ impl<'a> Lexer<'a> {
             }
             b'%' => TokenKind::Percent,
             b'&' => TokenKind::Amp,
+            b'|' => TokenKind::Pipe,
             b'.' => {
                 if self.peek() == Some(b'.') {
                     self.advance();

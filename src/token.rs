@@ -4,11 +4,13 @@ use crate::span::Span;
 pub enum TokenKind {
     // Keywords
     Def,
+    Fn,
     Let,
     Mut,
     Struct,
     Enum,
     Trait,
+    Dyn,
     Impl,
     SelfVal,
     Match,
@@ -47,6 +49,7 @@ pub enum TokenKind {
     Arrow,    // ->
     FatArrow, // =>
     Question, // ?
+    At,       // @
     LParen,
     RParen,
     LBracket,
@@ -66,6 +69,7 @@ pub enum TokenKind {
     Gt,
     GtEq,
     Amp,
+    Pipe,
     PlusEq,
     MinusEq,
     StarEq,

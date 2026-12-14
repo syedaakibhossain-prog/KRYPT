@@ -40,6 +40,7 @@ pub struct FnDef {
     pub name: String,
     pub generics: Vec<GenericParam>,
     pub is_unsafe: bool,
+    pub is_test: bool,
     pub receiver: Option<ReceiverKind>,
     pub params: Vec<Param>,
     pub return_type: Option<TypeExpr>,
@@ -142,6 +143,11 @@ pub enum TypeExprKind {
     Ref { is_mut: bool, inner: Box<TypeExpr> },
     Ptr { is_mut: bool, inner: Box<TypeExpr> },
     Slice(Box<TypeExpr>),
+    DynTrait(String),
+    Fn {
+        params: Vec<TypeExpr>,
+        ret: Box<TypeExpr>,
+    },
     Unit,
 }
 
@@ -294,6 +300,11 @@ pub enum ExprKind {
     Cast {
         expr: Box<Expr>,
         ty: TypeExpr,
+    },
+    Closure {
+        params: Vec<(String, Option<TypeExpr>)>,
+        ret: Option<TypeExpr>,
+        body: Box<Expr>,
     },
 }
 

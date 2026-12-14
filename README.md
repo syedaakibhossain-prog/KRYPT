@@ -1,4 +1,4 @@
-# Krypt (`kryptc` v0.3)
+# Krypt (`kryptc` v0.3.5)
 
 A systems programming language inspired by **Rust** (ownership, simplified borrowing, algebraic data types, traits, generics, unsafe FFI, zero GC) and **Python** (indentation-based blocks, `def`, clean syntax, readable types).
 
@@ -41,7 +41,7 @@ Download the archive for your OS from [**GitHub Releases**](https://github.com/s
 ### Option C: Install via Cargo (Requires Rust + `gcc`)
 
 ```bash
-cargo install --git https://github.com/syedaakibhossain-prog/KRYPT.git --tag v0.3.0
+cargo install --git https://github.com/syedaakibhossain-prog/KRYPT.git --tag v0.3.5
 ```
 
 Or from a local clone:
@@ -65,6 +65,9 @@ kryptc check examples/v02_showcase.kr
 kryptc emit-c examples/v02_showcase.kr
 kryptc build examples/v02_showcase.kr -o showcase
 kryptc run examples/v02_showcase.kr
+kryptc test examples/hashmap_and_tests.kr
+kryptc fmt --check examples/dyn_traits.kr
+kryptc lsp   # stdio Language Server Protocol endpoint
 
 # Run the compiler test suite (from repo root)
 cargo test
@@ -76,9 +79,9 @@ Install syntax highlighting and `.kr` indentation rules from [`editors/vscode-kr
 
 ## Documentation & Layout
 
-- [`docs.md`](docs.md) — Complete Krypt v0.3 Language Documentation
+- [`docs.md`](docs.md) — Complete Krypt v0.3.5 Language Documentation
 - [`docs/SPEC.md`](docs/SPEC.md) — Language specification & design notes
-- [`src/`](src/) — Lexer, parser, module loader, `krypt.toml` manifest runner, type/trait/generic/borrow checker, and C99 codegen
-- [`examples/`](examples/) — Single-file (`hello.kr`, `ownership.kr`, `shapes.kr`, `v02_showcase.kr`) and multi-file (`modules_demo/`) examples
+- [`src/`](src/) — Lexer, parser, formatter (`fmt`), LSP server (`lsp`), module loader, `krypt.toml` manifest runner, type/trait/`dyn Trait`/generic/borrow checker, and C99 codegen
+- [`examples/`](examples/) — Single-file (`hello.kr`, `ownership.kr`, `shapes.kr`, `v02_showcase.kr`, `file_tool.kr`, `hashmap_and_tests.kr`, `closures_and_hof.kr`, `dyn_traits.kr`) and multi-file (`modules_demo/`) examples
 - [`tests/`](tests/) — Compiler integration tests
 - [`.github/workflows/`](.github/workflows/) — Cross-platform CI tests and release binary builds

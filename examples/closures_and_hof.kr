@@ -1,0 +1,24 @@
+def square(x: i64) -> i64:
+    return x * x
+
+def apply_twice(f: fn(i64) -> i64, x: i64) -> i64:
+    return f(f(x))
+
+@test
+def test_closures_and_hof():
+    assert(apply_twice(square, 3) == 81, "3^4 == 81")
+
+    let offset = 10
+    let nums = [1, 2, 3, 4, 5]
+    let shifted = nums.map(|x| x + offset)
+    let large = shifted.filter(|x| x >= 13)
+
+    assert(large.len() == 3, "expected 13, 14, 15")
+    assert(large.any(|x| x == 14), "contains 14")
+    assert(large.all(|x| x > 12), "all > 12")
+
+def main():
+    let threshold = 5
+    let data = [2, 4, 6, 8, 10]
+    let results = data.filter(|x| x > threshold).map(|x| x * 2)
+    results.for_each(|n| println("result = {}", n))

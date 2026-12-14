@@ -1,0 +1,37 @@
+def word_counts(line: str) -> HashMap[String, i64]:
+    let mut counts: HashMap[String, i64] = HashMap.new()
+    let trimmed = line.trim()
+    let words = trimmed.split(" ")
+    for i in 0..words.len():
+        let w = words.at(i).clone()
+        let next = match_count(&counts, w.as_str()) + 1
+        counts.insert(w, next)
+    return counts
+
+def match_count(counts: &HashMap[String, i64], key: str) -> i64:
+    match counts.get(key):
+        case Some(c):
+            return c
+        case None:
+            return 0
+
+@test
+def test_string_helpers():
+    let s = "  krypt-lang  ".trim()
+    assert(s.starts_with("krypt"), "starts_with")
+    assert(s.ends_with("lang"), "ends_with")
+    assert(s.contains("-"), "contains")
+    let parts = s.split("-")
+    assert(parts.len() == 2, "2 parts")
+
+@test
+def test_word_counts():
+    let counts = word_counts("  rust python rust krypt rust  ")
+    assert(match_count(&counts, "rust") == 3, "rust == 3")
+    assert(match_count(&counts, "python") == 1, "python == 1")
+    assert(match_count(&counts, "krypt") == 1, "krypt == 1")
+
+def main():
+    let counts = word_counts("  krypt rust python krypt  ")
+    println("unique words = {}", counts.len())
+    println("krypt count = {}", match_count(&counts, "krypt"))

@@ -23,5 +23,5 @@ Then reload VS Code (`Ctrl+Shift+P` → **Developer: Reload Window**).
 ```bash
 cd editors/vscode-krypt
 npx @vscode/vsce package
-code --install-extension krypt-lang-0.2.0.vsix
+code --install-extension krypt-lang-0.3.5.vsix
 ```

@@ -16,6 +16,9 @@ fn print_usage() {
     eprintln!("  kryptc emit-c [file.kr] [-o out.c]  Compile Krypt source to C99");
     eprintln!("  kryptc build [file.kr] [-o out]     Compile to a native binary via gcc");
     eprintln!("  kryptc run [file.kr]                Compile and immediately execute");
+    eprintln!("  kryptc test [file.kr]               Compile and run @test functions");
+    eprintln!("  kryptc fmt [file.kr] [--check]      Format Krypt source files");
+    eprintln!("  kryptc lsp                          Start Language Server Protocol over stdio");
     eprintln!();
     eprintln!("Options:");
     eprintln!("  -h, --help                          Print help");
@@ -56,6 +59,19 @@ fn main() {
             process::exit(1);
         }
         println!("Initialized Krypt project '{}' at {}", proj_name, target_dir.display());
+        return;
+    }
+
+    if cmd == "lsp" {
+        if let Err(e) = kryptc::lsp::run_stdio() {
+            eprintln!("error: lsp failed: {}", e);
+            process::exit(1);
+        }
+        return;
+    }
+
+    if cmd == "fmt" {
+        run_fmt(&args[1..]);
         return;
     }
 
@@ -113,20 +129,17 @@ fn main() {
                     process::exit(1);
                 }
             };
-            let temp_exe = env::temp_dir().join(format!(
-                "krypt_run_{}{}",
-                process::id(),
-                exe_suffix()
-            ));
-            build_native(&c_code, &temp_exe, manifest_opt.as_ref());
-            let status = Command::new(&temp_exe).status().unwrap_or_else(|e| {
-                eprintln!("error: failed to execute '{}': {}", temp_exe.display(), e);
-                process::exit(1);
-            });
-            let _ = fs::remove_file(&temp_exe);
-            if !status.success() {
-                process::exit(status.code().unwrap_or(1));
-            }
+            run_temp_c(&c_code, manifest_opt.as_ref());
+        }
+        "test" => {
+            let (_, c_code) = match kryptc::compile_file_to_c_tests(&input_path) {
+                Ok(res) => res,
+                Err(msg) => {
+                    eprint!("{}", msg);
+                    process::exit(1);
+                }
+            };
+            run_temp_c(&c_code, manifest_opt.as_ref());
         }
         other => {
             eprintln!("error: unknown command '{}'", other);
@@ -152,6 +165,90 @@ fn resolve_target<'a>(rest: &'a [String]) -> (PathBuf, Option<KryptManifest>, &'
     eprintln!("error: missing input file path and no 'krypt.toml' found in current directory");
     print_usage();
     process::exit(1);
+}
+
+fn collect_kr_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    if let Ok(entries) = fs::read_dir(dir) {
+        let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+        paths.sort();
+        for p in paths {
+            if p.is_dir() {
+                collect_kr_files(&p, out);
+            } else if p.extension().and_then(|e| e.to_str()) == Some("kr") {
+                out.push(p);
+            }
+        }
+    }
+}
+
+fn run_fmt(rest: &[String]) {
+    let mut check_only = false;
+    let mut files: Vec<PathBuf> = Vec::new();
+    for arg in rest {
+        if arg == "--check" {
+            check_only = true;
+        } else if arg.starts_with('-') {
+            eprintln!("error: unknown fmt flag '{}'", arg);
+            process::exit(1);
+        } else {
+            let p = PathBuf::from(arg);
+            if p.is_dir() {
+                collect_kr_files(&p, &mut files);
+            } else {
+                files.push(p);
+            }
+        }
+    }
+
+    if files.is_empty() {
+        let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        if let Some((proj_root, manifest)) = project::find_manifest(&cwd) {
+            let src_dir = proj_root.join("src");
+            if src_dir.is_dir() {
+                collect_kr_files(&src_dir, &mut files);
+            } else {
+                files.push(proj_root.join(&manifest.entry));
+            }
+        }
+    }
+
+    if files.is_empty() {
+        eprintln!("error: no .kr files specified and no 'krypt.toml' found in current directory");
+        process::exit(1);
+    }
+
+    let mut needs_fmt = false;
+    for path in &files {
+        let source = match fs::read_to_string(path) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("error: failed to read '{}': {}", path.display(), e);
+                process::exit(1);
+            }
+        };
+        let formatted = match kryptc::fmt::format_source(&source) {
+            Ok(f) => f,
+            Err(diag) => {
+                eprint!("{}", diag.render(&path.display().to_string(), &source));
+                process::exit(1);
+            }
+        };
+        if formatted != source {
+            if check_only {
+                println!("needs formatting: {}", path.display());
+                needs_fmt = true;
+            } else if let Err(e) = fs::write(path, &formatted) {
+                eprintln!("error: failed to write '{}': {}", path.display(), e);
+                process::exit(1);
+            } else {
+                println!("Formatted {}", path.display());
+            }
+        }
+    }
+
+    if check_only && needs_fmt {
+        process::exit(1);
+    }
 }
 
 fn parse_output_flag(rest: &[String]) -> Option<PathBuf> {
@@ -180,6 +277,23 @@ fn default_exe_path(input: &Path) -> PathBuf {
         out = input.with_file_name(format!("{}.out{}", stem, exe_suffix()));
     }
     out
+}
+
+fn run_temp_c(c_code: &str, manifest: Option<&KryptManifest>) {
+    let temp_exe = env::temp_dir().join(format!(
+        "krypt_run_{}{}",
+        process::id(),
+        exe_suffix()
+    ));
+    build_native(c_code, &temp_exe, manifest);
+    let status = Command::new(&temp_exe).status().unwrap_or_else(|e| {
+        eprintln!("error: failed to execute '{}': {}", temp_exe.display(), e);
+        process::exit(1);
+    });
+    let _ = fs::remove_file(&temp_exe);
+    if !status.success() {
+        process::exit(status.code().unwrap_or(1));
+    }
 }
 
 fn build_native(c_code: &str, exe_path: &Path, manifest: Option<&KryptManifest>) {

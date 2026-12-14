@@ -1,0 +1,39 @@
+trait Describable:
+    def describe(&self) -> str
+
+struct Server:
+    port: i64
+
+struct Worker:
+    id: i64
+
+impl Describable for Server:
+    def describe(&self) -> str:
+        return "http-server"
+
+impl Describable for Worker:
+    def describe(&self) -> str:
+        return "bg-worker"
+
+def inspect(item: &dyn Describable):
+    println("component: {}", item.describe())
+
+def main():
+    let srv = Server(port: 8080)
+    let wrk = Worker(id: 1)
+
+    inspect(&srv)
+    inspect(&wrk)
+
+    let components: Vec[&dyn Describable] = [&srv, &wrk]
+    for c in components:
+        println("list: {}", c.describe())
+
+@test
+def test_dyn_dispatch():
+    let srv = Server(port: 80)
+    let wrk = Worker(id: 2)
+    let r1: &dyn Describable = &srv
+    let r2: &dyn Describable = &wrk
+    assert(r1.describe() == "http-server", "server label")
+    assert(r2.describe() == "bg-worker", "worker label")

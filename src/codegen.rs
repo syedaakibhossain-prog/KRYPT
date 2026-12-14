@@ -3,32 +3,19 @@ use std::fmt::Write;
 
 use crate::ast::*;
 use crate::checker::{CallTarget, CheckedModule, FnTypeInfo, MonoFn};
-use crate::types::{EnumInfo, StructInfo, Type};
+use crate::types::{sanitize_c_ident, EnumInfo, StructInfo, Type};
 
 pub fn emit_c(_module: &Module, checked: &CheckedModule) -> String {
-    let mut cg = Codegen {
-        checked,
-        out: String::new(),
-        indent: 0,
-        tmp_counter: 0,
-        owned_scopes: Vec::new(),
-        variant_to_enum: HashMap::new(),
-        cur_info: FnTypeInfo::default(),
-        current_return: Type::Unit,
-    };
-
-    for (ename, einfo) in &checked.enums {
-        for v in &einfo.variants {
-            cg.variant_to_enum.insert(v.name.clone(), ename.clone());
-        }
-    }
-
-    cg.emit_header();
-    cg.emit_types();
-    cg.emit_extern_decls();
-    cg.emit_fn_forward_decls();
-    cg.emit_fns();
+    let mut cg = Codegen::new(checked);
+    cg.emit_body_sections();
     cg.emit_c_main();
+    cg.out
+}
+
+pub fn emit_c_tests(_module: &Module, checked: &CheckedModule) -> String {
+    let mut cg = Codegen::new(checked);
+    cg.emit_body_sections();
+    cg.emit_c_test_runner();
     cg.out
 }
 
@@ -51,6 +38,33 @@ struct Codegen<'a> {
 }
 
 impl<'a> Codegen<'a> {
+    fn new(checked: &'a CheckedModule) -> Self {
+        let mut cg = Self {
+            checked,
+            out: String::new(),
+            indent: 0,
+            tmp_counter: 0,
+            owned_scopes: Vec::new(),
+            variant_to_enum: HashMap::new(),
+            cur_info: FnTypeInfo::default(),
+            current_return: Type::Unit,
+        };
+        for (ename, einfo) in &checked.enums {
+            for v in &einfo.variants {
+                cg.variant_to_enum.insert(v.name.clone(), ename.clone());
+            }
+        }
+        cg
+    }
+
+    fn emit_body_sections(&mut self) {
+        self.emit_header();
+        self.emit_types();
+        self.emit_extern_decls();
+        self.emit_fn_forward_decls();
+        self.emit_fns();
+    }
+
     fn line(&mut self, s: &str) {
         for _ in 0..self.indent {
             self.out.push_str("    ");
@@ -88,12 +102,16 @@ impl<'a> Codegen<'a> {
         self.line("    int64_t cap;");
         self.line("} KryptString;");
         self.line("");
-        self.line("static KryptString krypt_string_from(const char* s) {");
-        self.line("    size_t n = strlen(s);");
+        self.line("static KryptString krypt_string_from_len(const char* s, size_t n) {");
         self.line("    char* buf = (char*)malloc(n + 1);");
-        self.line("    memcpy(buf, s, n + 1);");
+        self.line("    if (n > 0) memcpy(buf, s, n);");
+        self.line("    buf[n] = '\\0';");
         self.line("    KryptString out = { buf, (int64_t)n, (int64_t)(n + 1) };");
         self.line("    return out;");
+        self.line("}");
+        self.line("");
+        self.line("static KryptString krypt_string_from(const char* s) {");
+        self.line("    return krypt_string_from_len(s, strlen(s));");
         self.line("}");
         self.line("");
         self.line("static KryptString krypt_string_clone(const KryptString* s) {");
@@ -139,6 +157,46 @@ impl<'a> Codegen<'a> {
         self.line("static int krypt_argc = 0;");
         self.line("static char** krypt_argv = NULL;");
         self.line("");
+        self.line("static uint64_t krypt_hash_u64(uint64_t x) {");
+        self.line("    x ^= x >> 30;");
+        self.line("    x *= UINT64_C(0xbf58476d1ce4e5b9);");
+        self.line("    x ^= x >> 27;");
+        self.line("    x *= UINT64_C(0x94d049bb133111eb);");
+        self.line("    x ^= x >> 31;");
+        self.line("    return x;");
+        self.line("}");
+        self.line("");
+        self.line("static uint64_t krypt_hash_str(const char* s) {");
+        self.line("    uint64_t h = UINT64_C(14695981039346656037);");
+        self.line("    while (*s) {");
+        self.line("        h ^= (uint8_t)(*s++);");
+        self.line("        h *= UINT64_C(1099511628211);");
+        self.line("    }");
+        self.line("    return h;");
+        self.line("}");
+        self.line("");
+        self.line("static bool krypt_str_contains(const char* s, const char* sub) {");
+        self.line("    return strstr(s, sub) != NULL;");
+        self.line("}");
+        self.line("");
+        self.line("static bool krypt_str_starts_with(const char* s, const char* prefix) {");
+        self.line("    size_t plen = strlen(prefix);");
+        self.line("    return strncmp(s, prefix, plen) == 0;");
+        self.line("}");
+        self.line("");
+        self.line("static bool krypt_str_ends_with(const char* s, const char* suffix) {");
+        self.line("    size_t slen = strlen(s), suflen = strlen(suffix);");
+        self.line("    if (suflen > slen) return false;");
+        self.line("    return strcmp(s + slen - suflen, suffix) == 0;");
+        self.line("}");
+        self.line("");
+        self.line("static KryptString krypt_str_trim(const char* s) {");
+        self.line("    size_t start = 0, end = strlen(s);");
+        self.line("    while (start < end && (s[start] == ' ' || s[start] == '\\t' || s[start] == '\\n' || s[start] == '\\r')) start++;");
+        self.line("    while (end > start && (s[end - 1] == ' ' || s[end - 1] == '\\t' || s[end - 1] == '\\n' || s[end - 1] == '\\r')) end--;");
+        self.line("    return krypt_string_from_len(s + start, end - start);");
+        self.line("}");
+        self.line("");
     }
 
     fn emit_types(&mut self) {
@@ -150,6 +208,19 @@ impl<'a> Codegen<'a> {
             self.line(&format!("typedef struct {} {};", ename, ename));
         }
         if !self.checked.structs.is_empty() || !self.checked.enums.is_empty() {
+            self.line("");
+        }
+
+        // 1b. Trait object fat pointers & forward-declared vtable structs
+        for trait_name in self.checked.dyn_traits.keys() {
+            let tsan = sanitize_c_ident(trait_name);
+            self.line(&format!("typedef struct VTable_{} VTable_{};", tsan, tsan));
+            self.line(&format!(
+                "typedef struct {{ void* data; const VTable_{}* vtable; }} kr_Dyn_{};",
+                tsan, tsan
+            ));
+        }
+        if !self.checked.dyn_traits.is_empty() {
             self.line("");
         }
 
@@ -181,6 +252,21 @@ impl<'a> Codegen<'a> {
             self.line("int64_t cap;");
             self.indent -= 1;
             self.line(&format!("}} {};", vname));
+            self.line("");
+        }
+
+        // 4b. HashMap[K, V] forward entry & map typedefs (pointer-backed)
+        for (k, v) in &self.checked.hashmap_types {
+            let hname = Type::HashMap(Box::new(k.clone()), Box::new(v.clone())).mangle_c_ident();
+            self.line(&format!("typedef struct Entry_{} Entry_{};", hname, hname));
+            self.line("typedef struct {");
+            self.indent += 1;
+            self.line(&format!("Entry_{}* entries;", hname));
+            self.line("int64_t len;");
+            self.line("int64_t cap;");
+            self.line("int64_t used;");
+            self.indent -= 1;
+            self.line(&format!("}} {};", hname));
             self.line("");
         }
 
@@ -261,6 +347,59 @@ impl<'a> Codegen<'a> {
                 self.emit_result_typedef(ok, err);
             }
         }
+        for (k, v) in &self.checked.hashmap_types {
+            let hname = Type::HashMap(Box::new(k.clone()), Box::new(v.clone())).mangle_c_ident();
+            self.line(&format!("struct Entry_{} {{", hname));
+            self.indent += 1;
+            self.line(&format!("{} key;", c_type(k)));
+            self.line(&format!("{} val;", c_type(v)));
+            self.line("uint8_t state;");
+            self.indent -= 1;
+            self.line("};");
+            self.line("");
+        }
+        for fty in &self.checked.fn_types {
+            if let Type::Fn { params, ret } = fty {
+                let fname = fty.mangle_c_ident();
+                let mut sig_params = String::from("void*");
+                for p in params {
+                    sig_params.push_str(", ");
+                    sig_params.push_str(&c_type(p));
+                }
+                self.line("typedef struct {");
+                self.indent += 1;
+                self.line(&format!("{} (*call)({});", c_type(ret), sig_params));
+                self.line("void* env;");
+                self.indent -= 1;
+                self.line(&format!("}} {};", fname));
+                self.line("");
+            }
+        }
+
+        for (trait_name, methods) in &self.checked.dyn_traits {
+            let tsan = sanitize_c_ident(trait_name);
+            self.line(&format!("struct VTable_{} {{", tsan));
+            self.indent += 1;
+            if methods.is_empty() {
+                self.line("int _dummy;");
+            } else {
+                for m in methods {
+                    let mut pstrs = vec!["void*".to_string()];
+                    for p in &m.params {
+                        pstrs.push(c_type(p));
+                    }
+                    self.line(&format!(
+                        "{} (*{})({});",
+                        c_type(&m.return_type),
+                        m.name,
+                        pstrs.join(", ")
+                    ));
+                }
+            }
+            self.indent -= 1;
+            self.line("};");
+            self.line("");
+        }
 
         // 8. Emit all drop & collection helper functions (all structs are now complete!)
         for inner in &self.checked.box_types {
@@ -268,6 +407,9 @@ impl<'a> Codegen<'a> {
         }
         for inner in &self.checked.vec_types {
             self.emit_vec_helpers(inner);
+        }
+        for (k, v) in &self.checked.hashmap_types {
+            self.emit_hashmap_helpers(k, v);
         }
         for inner in &self.checked.slice_types {
             self.emit_slice_helpers(inner);
@@ -771,6 +913,287 @@ impl<'a> Codegen<'a> {
         self.indent -= 1;
         self.line("}");
         self.line("");
+
+        if *inner == Type::OwnedString {
+            self.line(&format!(
+                "static {} krypt_str_split(const char* s, const char* delim) {{",
+                vname
+            ));
+            self.indent += 1;
+            self.line(&format!("{} out = krypt_new_{}();", vname, vname));
+            self.line("size_t dlen = strlen(delim);");
+            self.line("if (dlen == 0) {");
+            self.indent += 1;
+            self.line(&format!("krypt_push_{}(&out, krypt_string_from(s));", vname));
+            self.line("return out;");
+            self.indent -= 1;
+            self.line("}");
+            self.line("const char* cur = s;");
+            self.line("const char* found;");
+            self.line("while ((found = strstr(cur, delim)) != NULL) {");
+            self.indent += 1;
+            self.line(&format!(
+                "krypt_push_{}(&out, krypt_string_from_len(cur, (size_t)(found - cur)));",
+                vname
+            ));
+            self.line("cur = found + dlen;");
+            self.indent -= 1;
+            self.line("}");
+            self.line(&format!("krypt_push_{}(&out, krypt_string_from(cur));", vname));
+            self.line("return out;");
+            self.indent -= 1;
+            self.line("}");
+            self.line("");
+        }
+    }
+
+    fn emit_hashmap_helpers(&mut self, k: &Type, v: &Type) {
+        let hname = Type::HashMap(Box::new(k.clone()), Box::new(v.clone())).mangle_c_ident();
+        let kc = c_type(k);
+        let vc = c_type(v);
+        let lookup_kc = if *k == Type::OwnedString {
+            "const char*".to_string()
+        } else {
+            kc.clone()
+        };
+
+        let hash_lookup_expr = |var: &str| -> String {
+            match k {
+                Type::Str | Type::OwnedString => format!("krypt_hash_str({})", var),
+                _ => format!("krypt_hash_u64((uint64_t)({}))", var),
+            }
+        };
+        let hash_stored_expr = |var: &str| -> String {
+            match k {
+                Type::Str => format!("krypt_hash_str({})", var),
+                Type::OwnedString => format!("krypt_hash_str(({}).data ? ({}).data : \"\")", var, var),
+                _ => format!("krypt_hash_u64((uint64_t)({}))", var),
+            }
+        };
+        let eq_lookup_expr = |a: &str, b: &str| -> String {
+            match k {
+                Type::Str => format!("strcmp({}, {}) == 0", a, b),
+                Type::OwnedString => format!("strcmp(({}).data ? ({}).data : \"\", {}) == 0", a, a, b),
+                _ => format!("({}) == ({})", a, b),
+            }
+        };
+        let key_as_lookup = |var: &str| -> String {
+            if *k == Type::OwnedString {
+                format!("(({}).data ? ({}).data : \"\")", var, var)
+            } else {
+                var.to_string()
+            }
+        };
+
+        // new
+        self.line(&format!("static {} krypt_new_{}(void) {{", hname, hname));
+        self.indent += 1;
+        self.line(&format!("{} m = {{ NULL, 0, 0, 0 }};", hname));
+        self.line("return m;");
+        self.indent -= 1;
+        self.line("}");
+        self.line("");
+
+        // rehash
+        self.line(&format!(
+            "static void krypt_rehash_{}({}* m, int64_t new_cap) {{",
+            hname, hname
+        ));
+        self.indent += 1;
+        self.line(&format!(
+            "Entry_{}* next = (Entry_{}*)calloc((size_t)new_cap, sizeof(Entry_{}));",
+            hname, hname, hname
+        ));
+        self.line("for (int64_t i = 0; i < m->cap; i++) {");
+        self.indent += 1;
+        self.line("if (m->entries[i].state == 1) {");
+        self.indent += 1;
+        self.line(&format!(
+            "uint64_t h = {};",
+            hash_stored_expr("m->entries[i].key")
+        ));
+        self.line("int64_t idx = (int64_t)(h % (uint64_t)new_cap);");
+        self.line("while (next[idx].state == 1) idx = (idx + 1) % new_cap;");
+        self.line("next[idx] = m->entries[i];");
+        self.indent -= 1;
+        self.line("}");
+        self.indent -= 1;
+        self.line("}");
+        self.line("free(m->entries);");
+        self.line("m->entries = next;");
+        self.line("m->cap = new_cap;");
+        self.line("m->used = m->len;");
+        self.indent -= 1;
+        self.line("}");
+        self.line("");
+
+        // find
+        self.line(&format!(
+            "static int64_t krypt_find_{}(const {}* m, {} key) {{",
+            hname, hname, lookup_kc
+        ));
+        self.indent += 1;
+        self.line("if (m->len == 0 || m->cap == 0) return -1;");
+        self.line(&format!("uint64_t h = {};", hash_lookup_expr("key")));
+        self.line("int64_t idx = (int64_t)(h % (uint64_t)m->cap);");
+        self.line("for (int64_t step = 0; step < m->cap; step++) {");
+        self.indent += 1;
+        self.line("int64_t cur = (idx + step) % m->cap;");
+        self.line("uint8_t st = m->entries[cur].state;");
+        self.line("if (st == 0) return -1;");
+        self.line(&format!(
+            "if (st == 1 && {}) return cur;",
+            eq_lookup_expr("m->entries[cur].key", "key")
+        ));
+        self.indent -= 1;
+        self.line("}");
+        self.line("return -1;");
+        self.indent -= 1;
+        self.line("}");
+        self.line("");
+
+        // insert
+        self.line(&format!(
+            "static void krypt_insert_{}({}* m, {} key, {} val) {{",
+            hname, hname, kc, vc
+        ));
+        self.indent += 1;
+        self.line(&format!(
+            "if ((m->used + 1) * 2 >= m->cap) krypt_rehash_{}(m, m->cap == 0 ? 8 : m->cap * 2);",
+            hname
+        ));
+        self.line(&format!("uint64_t h = {};", hash_stored_expr("key")));
+        self.line("int64_t idx = (int64_t)(h % (uint64_t)m->cap);");
+        self.line("int64_t tomb = -1;");
+        self.line("for (int64_t step = 0; step < m->cap; step++) {");
+        self.indent += 1;
+        self.line("int64_t cur = (idx + step) % m->cap;");
+        self.line("uint8_t st = m->entries[cur].state;");
+        self.line("if (st == 0) {");
+        self.indent += 1;
+        self.line("int64_t dst = tomb >= 0 ? tomb : cur;");
+        self.line("if (tomb < 0) m->used++;");
+        self.line("m->entries[dst].key = key;");
+        self.line("m->entries[dst].val = val;");
+        self.line("m->entries[dst].state = 1;");
+        self.line("m->len++;");
+        self.line("return;");
+        self.indent -= 1;
+        self.line("}");
+        self.line("if (st == 2 && tomb < 0) tomb = cur;");
+        self.line(&format!(
+            "if (st == 1 && {}) {{",
+            eq_lookup_expr("m->entries[cur].key", &key_as_lookup("key"))
+        ));
+        self.indent += 1;
+        if v.needs_drop(&self.checked.structs, &self.checked.enums) {
+            let dv = self.drop_expr_for_type(v, "&m->entries[cur].val");
+            self.line(&format!("{};", dv));
+        }
+        if k.needs_drop(&self.checked.structs, &self.checked.enums) {
+            let dk = self.drop_expr_for_type(k, "&key");
+            self.line(&format!("{};", dk));
+        }
+        self.line("m->entries[cur].val = val;");
+        self.line("return;");
+        self.indent -= 1;
+        self.line("}");
+        self.indent -= 1;
+        self.line("}");
+        self.indent -= 1;
+        self.line("}");
+        self.line("");
+
+        // contains_key
+        self.line(&format!(
+            "static bool krypt_contains_{}(const {}* m, {} key) {{",
+            hname, hname, lookup_kc
+        ));
+        self.indent += 1;
+        self.line(&format!("return krypt_find_{}(m, key) >= 0;", hname));
+        self.indent -= 1;
+        self.line("}");
+        self.line("");
+
+        // get / remove if Option[V] exists
+        if self.checked.option_types.contains(v) {
+            let opt_name = Type::Option(Box::new(v.clone())).mangle_c_ident();
+            self.line(&format!(
+                "static {} krypt_map_get_{}(const {}* m, {} key) {{",
+                opt_name, hname, hname, lookup_kc
+            ));
+            self.indent += 1;
+            self.line(&format!("{} out;", opt_name));
+            self.line(&format!("int64_t idx = krypt_find_{}(m, key);", hname));
+            self.line("if (idx < 0) { out.is_some = false; return out; }");
+            self.line("out.is_some = true;");
+            if *v != Type::Unit {
+                self.line("out.value = m->entries[idx].val;");
+            }
+            self.line("return out;");
+            self.indent -= 1;
+            self.line("}");
+            self.line("");
+
+            self.line(&format!(
+                "static {} krypt_map_remove_{}({}* m, {} key) {{",
+                opt_name, hname, hname, lookup_kc
+            ));
+            self.indent += 1;
+            self.line(&format!("{} out;", opt_name));
+            self.line(&format!("int64_t idx = krypt_find_{}(m, key);", hname));
+            self.line("if (idx < 0) { out.is_some = false; return out; }");
+            self.line("out.is_some = true;");
+            if *v != Type::Unit {
+                self.line("out.value = m->entries[idx].val;");
+            }
+            if k.needs_drop(&self.checked.structs, &self.checked.enums) {
+                let dk = self.drop_expr_for_type(k, "&m->entries[idx].key");
+                self.line(&format!("{};", dk));
+            }
+            self.line("m->entries[idx].state = 2;");
+            self.line("m->len--;");
+            self.line("return out;");
+            self.indent -= 1;
+            self.line("}");
+            self.line("");
+        }
+
+        // drop
+        self.line(&format!("static void krypt_drop_{}({}* m) {{", hname, hname));
+        self.indent += 1;
+        self.line("if (m && m->entries) {");
+        self.indent += 1;
+        if k.needs_drop(&self.checked.structs, &self.checked.enums)
+            || v.needs_drop(&self.checked.structs, &self.checked.enums)
+        {
+            self.line("for (int64_t i = 0; i < m->cap; i++) {");
+            self.indent += 1;
+            self.line("if (m->entries[i].state == 1) {");
+            self.indent += 1;
+            if k.needs_drop(&self.checked.structs, &self.checked.enums) {
+                let dk = self.drop_expr_for_type(k, "&m->entries[i].key");
+                self.line(&format!("{};", dk));
+            }
+            if v.needs_drop(&self.checked.structs, &self.checked.enums) {
+                let dv = self.drop_expr_for_type(v, "&m->entries[i].val");
+                self.line(&format!("{};", dv));
+            }
+            self.indent -= 1;
+            self.line("}");
+            self.indent -= 1;
+            self.line("}");
+        }
+        self.line("free(m->entries);");
+        self.line("m->entries = NULL;");
+        self.line("m->len = 0;");
+        self.line("m->cap = 0;");
+        self.line("m->used = 0;");
+        self.indent -= 1;
+        self.line("}");
+        self.indent -= 1;
+        self.line("}");
+        self.line("");
     }
 
     fn emit_slice_helpers(&mut self, inner: &Type) {
@@ -810,7 +1233,13 @@ impl<'a> Codegen<'a> {
     fn drop_expr_for_type(&self, ty: &Type, ptr_expr: &str) -> String {
         match ty {
             Type::OwnedString => format!("krypt_string_drop({})", ptr_expr),
-            Type::Vec(_) | Type::Box(_) | Type::Struct(_) | Type::Enum(_) | Type::Option(_) | Type::Result(_, _) => {
+            Type::Vec(_)
+            | Type::Box(_)
+            | Type::HashMap(_, _)
+            | Type::Struct(_)
+            | Type::Enum(_)
+            | Type::Option(_)
+            | Type::Result(_, _) => {
                 format!("krypt_drop_{}({})", ty.mangle_c_ident(), ptr_expr)
             }
             _ => String::new(),
@@ -856,10 +1285,164 @@ impl<'a> Codegen<'a> {
         self.line("");
     }
 
+    fn emit_dyn_vtables(&mut self) {
+        for ((trait_name, type_key), concrete_ty) in &self.checked.dyn_vtable_impls {
+            let Some(methods) = self.checked.dyn_traits.get(trait_name) else {
+                continue;
+            };
+            let tsan = sanitize_c_ident(trait_name);
+            let ksan = sanitize_c_ident(type_key);
+            let concrete_c = c_type(concrete_ty);
+
+            let mut vt_fields = Vec::new();
+            for m in methods {
+                let thunk_name = format!("_kr_dyn_thunk_{}_{}_{}", tsan, ksan, m.name);
+                let target_fn = format!("kr_m_{}_{}", ksan, m.name);
+                let mut sig_parts = vec!["void* _self".to_string()];
+                let mut call_args = if m.receiver_mut {
+                    vec![format!("({}*)_self", concrete_c)]
+                } else {
+                    vec![format!("(const {}*)_self", concrete_c)]
+                };
+                for (i, p) in m.params.iter().enumerate() {
+                    let pname = format!("_p{}", i);
+                    sig_parts.push(format!("{} {}", c_type(p), pname));
+                    call_args.push(pname);
+                }
+                self.line(&format!(
+                    "static {} {}({}) {{",
+                    c_type(&m.return_type),
+                    thunk_name,
+                    sig_parts.join(", ")
+                ));
+                self.indent += 1;
+                if m.return_type == Type::Unit {
+                    self.line(&format!("{}({});", target_fn, call_args.join(", ")));
+                } else {
+                    self.line(&format!("return {}({});", target_fn, call_args.join(", ")));
+                }
+                self.indent -= 1;
+                self.line("}");
+                self.line("");
+                vt_fields.push(thunk_name);
+            }
+
+            let init_list = if vt_fields.is_empty() {
+                "0".to_string()
+            } else {
+                vt_fields.join(", ")
+            };
+            self.line(&format!(
+                "static const VTable_{} _kr_vt_{}_{} = {{ {} }};",
+                tsan, tsan, ksan, init_list
+            ));
+            self.line("");
+        }
+    }
+
     fn emit_fns(&mut self) {
+        self.emit_dyn_vtables();
+
+        for (fname, fty) in &self.checked.fn_wrappers {
+            if let Type::Fn { params, ret } = fty {
+                let target_c = if fname == "main" {
+                    "krypt_main".to_string()
+                } else {
+                    fname.clone()
+                };
+                let mut sig_parts = vec!["void* _env".to_string()];
+                let mut call_args = Vec::new();
+                for (i, p) in params.iter().enumerate() {
+                    sig_parts.push(format!("{} _a{}", c_type(p), i));
+                    call_args.push(format!("_a{}", i));
+                }
+                self.line(&format!(
+                    "static {} _kr_wrap_{}({}) {{",
+                    c_type(ret),
+                    fname,
+                    sig_parts.join(", ")
+                ));
+                self.indent += 1;
+                self.line("(void)_env;");
+                if *ret.as_ref() == Type::Unit {
+                    self.line(&format!("{}({});", target_c, call_args.join(", ")));
+                } else {
+                    self.line(&format!("return {}({});", target_c, call_args.join(", ")));
+                }
+                self.indent -= 1;
+                self.line("}");
+                self.line("");
+            }
+        }
+
+        for clos in &self.checked.closures {
+            self.emit_closure_def(clos);
+        }
+
         for mf in &self.checked.mono_fns {
             self.emit_mono_fn(mf);
         }
+    }
+
+    fn emit_closure_def(&mut self, clos: &crate::checker::ClosureDef) {
+        if !clos.captures.is_empty() {
+            self.line("typedef struct {");
+            self.indent += 1;
+            for (cname, cty) in &clos.captures {
+                self.line(&format!("{} {};", c_type(cty), cname));
+            }
+            self.indent -= 1;
+            self.line(&format!("}} _kr_env_{};", clos.c_name));
+            self.line("");
+        }
+
+        let mut sig_parts = vec!["void* _env".to_string()];
+        for (pname, pty) in &clos.params {
+            sig_parts.push(format!("{} {}", c_type(pty), pname));
+        }
+        self.line(&format!(
+            "static {} {}({}) {{",
+            c_type(&clos.return_type),
+            clos.c_name,
+            sig_parts.join(", ")
+        ));
+        self.indent += 1;
+        if clos.captures.is_empty() {
+            self.line("(void)_env;");
+        } else {
+            self.line(&format!(
+                "_kr_env_{}* _kr_caps = (_kr_env_{}*)_env;",
+                clos.c_name, clos.c_name
+            ));
+            for (cname, cty) in &clos.captures {
+                self.line(&format!("{} {} = _kr_caps->{};", c_type(cty), cname, cname));
+            }
+        }
+
+        let saved_info = std::mem::replace(&mut self.cur_info, clos.info.clone());
+        let saved_ret = std::mem::replace(&mut self.current_return, clos.return_type.clone());
+        let saved_scopes = std::mem::take(&mut self.owned_scopes);
+        self.owned_scopes.push(Vec::new());
+
+        let body_c = self.emit_expr(&clos.body);
+        if clos.return_type == Type::Unit {
+            if !body_c.is_empty() {
+                self.line(&format!("{};", body_c));
+            }
+            self.emit_drops_for_scope_idx(0);
+        } else {
+            let tmp = self.fresh_tmp("cret");
+            self.line(&format!("{} {} = {};", c_type(&clos.return_type), tmp, body_c));
+            self.emit_drops_for_scope_idx(0);
+            self.line(&format!("return {};", tmp));
+        }
+
+        self.owned_scopes = saved_scopes;
+        self.cur_info = saved_info;
+        self.current_return = saved_ret;
+        self.indent -= 1;
+        self.line("}");
+        self.line("");
     }
 
     fn emit_mono_fn(&mut self, mf: &MonoFn) {
@@ -949,6 +1532,65 @@ impl<'a> Codegen<'a> {
                 self.line("}");
             }
         }
+    }
+
+    fn emit_c_test_runner(&mut self) {
+        self.line("int main(int argc, char** argv) {");
+        self.indent += 1;
+        self.line("krypt_argc = argc;");
+        self.line("krypt_argv = argv;");
+        self.line("int _kr_passed = 0;");
+        self.line("int _kr_failed = 0;");
+        let count = self.checked.test_fns.len();
+        self.line(&format!("printf(\"running {} test(s)\\n\");", count));
+
+        for tname in self.checked.test_fns.clone() {
+            let cname = if tname == "main" {
+                "krypt_main".to_string()
+            } else {
+                tname.clone()
+            };
+            self.line(&format!("printf(\"test {} ... \");", tname));
+            self.line("fflush(stdout);");
+            if let Some(sig) = self.checked.fns.get(&tname) {
+                match &sig.return_type {
+                    Type::Unit => {
+                        self.line(&format!("{}();", cname));
+                        self.line("printf(\"ok\\n\");");
+                        self.line("_kr_passed++;");
+                    }
+                    Type::Result(_, err) => {
+                        let tmp = self.fresh_tmp("tres");
+                        self.line(&format!("{} {} = {}();", c_type(&sig.return_type), tmp, cname));
+                        self.line(&format!("if ({}.is_ok) {{", tmp));
+                        self.indent += 1;
+                        self.line("printf(\"ok\\n\");");
+                        self.line("_kr_passed++;");
+                        self.indent -= 1;
+                        self.line("} else {");
+                        self.indent += 1;
+                        if **err == Type::OwnedString {
+                            self.line(&format!(
+                                "printf(\"FAILED: %s\\n\", {}.data.err.data ? {}.data.err.data : \"\");",
+                                tmp, tmp
+                            ));
+                            self.line(&format!("krypt_string_drop(&{}.data.err);", tmp));
+                        } else {
+                            self.line(&format!("printf(\"FAILED: %s\\n\", {}.data.err);", tmp));
+                        }
+                        self.line("_kr_failed++;");
+                        self.indent -= 1;
+                        self.line("}");
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        self.line("printf(\"\\ntest result: %s. %d passed; %d failed\\n\", _kr_failed == 0 ? \"ok\" : \"FAILED\", _kr_passed, _kr_failed);");
+        self.line("return _kr_failed == 0 ? 0 : 1;");
+        self.indent -= 1;
+        self.line("}");
     }
 
     fn emit_block(&mut self, stmts: &[Stmt]) {
@@ -1411,6 +2053,24 @@ impl<'a> Codegen<'a> {
     }
 
     fn emit_expr(&mut self, expr: &Expr) -> String {
+        let raw = self.emit_expr_inner(expr);
+        if let Some((trait_name, type_key)) = self
+            .cur_info
+            .dyn_coercions
+            .get(&(expr.span.start, expr.span.end))
+            .cloned()
+        {
+            let tsan = sanitize_c_ident(&trait_name);
+            let ksan = sanitize_c_ident(&type_key);
+            return format!(
+                "((kr_Dyn_{}){{ (void*)({}), &_kr_vt_{}_{} }})",
+                tsan, raw, tsan, ksan
+            );
+        }
+        raw
+    }
+
+    fn emit_expr_inner(&mut self, expr: &Expr) -> String {
         match &expr.kind {
             ExprKind::Int(v) => format!("((int64_t){})", v),
             ExprKind::Float(v) => {
@@ -1462,6 +2122,19 @@ impl<'a> Codegen<'a> {
                         self.line(&format!("{}.tag = {}_Tag_{};", tmp, ename, name));
                         return tmp;
                     }
+                }
+                if let Some(fn_name) = self
+                    .cur_info
+                    .fn_value_refs
+                    .get(&(expr.span.start, expr.span.end))
+                    .cloned()
+                {
+                    let fty = self.expr_type(expr);
+                    let tmp = self.fresh_tmp("fn");
+                    self.line(&format!("{} {};", c_type(&fty), tmp));
+                    self.line(&format!("{}.call = _kr_wrap_{};", tmp, fn_name));
+                    self.line(&format!("{}.env = NULL;", tmp));
+                    return tmp;
                 }
                 let ty = self.expr_type(expr);
                 self.mark_moved_name(name, &ty);
@@ -1573,6 +2246,39 @@ impl<'a> Codegen<'a> {
                 let inner_c = self.emit_expr(inner);
                 format!("(({})({}))", c_type(&to_ty), inner_c)
             }
+            ExprKind::Closure { .. } => {
+                let fty = self.expr_type(expr);
+                let cname = self
+                    .cur_info
+                    .closure_ids
+                    .get(&(expr.span.start, expr.span.end))
+                    .cloned()
+                    .unwrap_or_default();
+                let caps = self
+                    .checked
+                    .closures
+                    .iter()
+                    .find(|c| c.c_name == cname)
+                    .map(|c| c.captures.clone())
+                    .unwrap_or_default();
+                let tmp = self.fresh_tmp("clos");
+                self.line(&format!("{} {};", c_type(&fty), tmp));
+                self.line(&format!("{}.call = {};", tmp, cname));
+                if caps.is_empty() {
+                    self.line(&format!("{}.env = NULL;", tmp));
+                } else {
+                    let env_tmp = self.fresh_tmp("env");
+                    let init_vals: Vec<String> = caps.iter().map(|(n, _)| n.clone()).collect();
+                    self.line(&format!(
+                        "_kr_env_{} {} = {{ {} }};",
+                        cname,
+                        env_tmp,
+                        init_vals.join(", ")
+                    ));
+                    self.line(&format!("{}.env = &{};", tmp, env_tmp));
+                }
+                tmp
+            }
             ExprKind::StructInit { name, fields, .. } => {
                 let sname = self
                     .cur_info
@@ -1642,6 +2348,17 @@ impl<'a> Codegen<'a> {
                         cname
                     };
                     return format!("{}({})", actual_c, arg_strs.join(", "));
+                }
+                CallTarget::FnValue => {
+                    let callee_ty = self.expr_type(callee);
+                    let callee_c = self.emit_expr(callee);
+                    let ftmp = self.fresh_tmp("fnv");
+                    self.line(&format!("{} {} = {};", c_type(&callee_ty), ftmp, callee_c));
+                    let mut all_args = vec![format!("{}.env", ftmp)];
+                    for a in args {
+                        all_args.push(self.emit_expr(a));
+                    }
+                    return format!("{}.call({})", ftmp, all_args.join(", "));
                 }
                 CallTarget::EnumVariant {
                     enum_name,
@@ -1782,9 +2499,21 @@ impl<'a> Codegen<'a> {
                     }
                     return format!("{}({})", c_name, all_args.join(", "));
                 }
+                CallTarget::DynMethod { trait_name, method } => {
+                    let recv_c = self.emit_expr(receiver);
+                    let tmp = self.fresh_tmp("dyn");
+                    let tsan = sanitize_c_ident(&trait_name);
+                    self.line(&format!("kr_Dyn_{} {} = {};", tsan, tmp, recv_c));
+                    let mut all_args = vec![format!("{}.data", tmp)];
+                    for a in args {
+                        all_args.push(self.emit_expr(a));
+                    }
+                    return format!("{}.vtable->{}({})", tmp, method, all_args.join(", "));
+                }
                 CallTarget::Builtin(bname) => {
                     return self.emit_builtin_method(full_expr, receiver, &bname, args);
                 }
+                CallTarget::FnValue => {}
             }
         }
         "((void)0)".to_string()
@@ -1810,6 +2539,10 @@ impl<'a> Codegen<'a> {
                 let bname = self.expr_type(full_expr).mangle_c_ident();
                 let ac = self.emit_expr(&args[0]);
                 return format!("krypt_new_{}({})", bname, ac);
+            }
+            "HashMap.new" => {
+                let hname = self.expr_type(full_expr).mangle_c_ident();
+                return format!("krypt_new_{}()", hname);
             }
             "std.fs.read_to_string" => {
                 let p = self.emit_str_like_arg(&args[0]);
@@ -1861,12 +2594,52 @@ impl<'a> Codegen<'a> {
         match bname {
             "len" => match base_ty {
                 Type::Str => format!("((int64_t)strlen({}))", recv_c),
-                Type::OwnedString | Type::Vec(_) | Type::Slice(_) => {
+                Type::OwnedString | Type::Vec(_) | Type::Slice(_) | Type::HashMap(_, _) => {
                     format!("{}{}len", recv_c, acc)
                 }
                 _ => "0".to_string(),
             },
             "is_empty" => format!("({}{}len == 0)", recv_c, acc),
+            "str.contains" | "str.starts_with" | "str.ends_with" => {
+                let s = self.emit_str_like_arg(receiver);
+                let arg_s = self.emit_str_like_arg(&args[0]);
+                let c_fn = match bname {
+                    "str.contains" => "krypt_str_contains",
+                    "str.starts_with" => "krypt_str_starts_with",
+                    _ => "krypt_str_ends_with",
+                };
+                format!("{}({}, {})", c_fn, s, arg_s)
+            }
+            "str.trim" => {
+                let s = self.emit_str_like_arg(receiver);
+                format!("krypt_str_trim({})", s)
+            }
+            "str.split" => {
+                let s = self.emit_str_like_arg(receiver);
+                let delim = self.emit_str_like_arg(&args[0]);
+                format!("krypt_str_split({}, {})", s, delim)
+            }
+            "HashMap.insert" => {
+                let hname = base_ty.mangle_c_ident();
+                let kc = self.emit_expr(&args[0]);
+                let vc = self.emit_expr(&args[1]);
+                format!("krypt_insert_{}({}, {}, {})", hname, ptr_expr, kc, vc)
+            }
+            "HashMap.get" => {
+                let hname = base_ty.mangle_c_ident();
+                let kc = self.emit_hashmap_lookup_arg(&base_ty, &args[0]);
+                format!("krypt_map_get_{}({}, {})", hname, ptr_expr, kc)
+            }
+            "HashMap.contains_key" => {
+                let hname = base_ty.mangle_c_ident();
+                let kc = self.emit_hashmap_lookup_arg(&base_ty, &args[0]);
+                format!("krypt_contains_{}({}, {})", hname, ptr_expr, kc)
+            }
+            "HashMap.remove" => {
+                let hname = base_ty.mangle_c_ident();
+                let kc = self.emit_hashmap_lookup_arg(&base_ty, &args[0]);
+                format!("krypt_map_remove_{}({}, {})", hname, ptr_expr, kc)
+            }
             "String.as_str" => format!("((const char*)({}{}data))", recv_c, acc),
             "String.clone" => format!("krypt_string_clone({})", ptr_expr),
             "String.push_str" => {
@@ -1889,6 +2662,115 @@ impl<'a> Codegen<'a> {
             "Vec.clone" => {
                 let vname = base_ty.mangle_c_ident();
                 format!("krypt_clone_{}({})", vname, ptr_expr)
+            }
+            "col.map" | "col.filter" | "col.any" | "col.all" | "col.for_each" => {
+                let fn_ty = self.expr_type(&args[0]);
+                let fn_c = self.emit_expr(&args[0]);
+                let ptr_field = match base_ty {
+                    Type::Slice(_) => "ptr",
+                    _ => "data",
+                };
+                let ftmp = self.fresh_tmp("hof");
+                let srctmp = self.fresh_tmp("src");
+                let itmp = self.fresh_tmp("i");
+                self.line(&format!("{} {} = {};", c_type(&fn_ty), ftmp, fn_c));
+                self.line(&format!("{} {} = {};", c_type(&recv_ty), srctmp, recv_c));
+                let drop_temp_src = !matches!(receiver.kind, ExprKind::Var(_) | ExprKind::SelfVal)
+                    && matches!(recv_ty, Type::Vec(_));
+                let src_drop_call = if drop_temp_src {
+                    Some(self.drop_expr_for_type(&recv_ty, &format!("&{}", srctmp)))
+                } else {
+                    None
+                };
+
+                let out = match bname {
+                    "col.map" => {
+                        let out_ty = self.expr_type(full_expr);
+                        let out_vname = out_ty.mangle_c_ident();
+                        let res = self.fresh_tmp("mapres");
+                        self.line(&format!("{} {} = krypt_new_{}();", out_vname, res, out_vname));
+                        self.line(&format!(
+                            "for (int64_t {} = 0; {} < {}{}len; {}++) {{",
+                            itmp, itmp, srctmp, acc, itmp
+                        ));
+                        self.indent += 1;
+                        self.line(&format!(
+                            "krypt_push_{}(&{}, {}.call({}.env, {}{}{}[{}]));",
+                            out_vname, res, ftmp, ftmp, srctmp, acc, ptr_field, itmp
+                        ));
+                        self.indent -= 1;
+                        self.line("}");
+                        res
+                    }
+                    "col.filter" => {
+                        let out_ty = self.expr_type(full_expr);
+                        let out_vname = out_ty.mangle_c_ident();
+                        let res = self.fresh_tmp("filres");
+                        self.line(&format!("{} {} = krypt_new_{}();", out_vname, res, out_vname));
+                        self.line(&format!(
+                            "for (int64_t {} = 0; {} < {}{}len; {}++) {{",
+                            itmp, itmp, srctmp, acc, itmp
+                        ));
+                        self.indent += 1;
+                        self.line(&format!(
+                            "if ({}.call({}.env, {}{}{}[{}])) krypt_push_{}(&{}, {}{}{}[{}]);",
+                            ftmp, ftmp, srctmp, acc, ptr_field, itmp, out_vname, res, srctmp, acc, ptr_field, itmp
+                        ));
+                        self.indent -= 1;
+                        self.line("}");
+                        res
+                    }
+                    "col.any" => {
+                        let res = self.fresh_tmp("anyres");
+                        self.line(&format!("bool {} = false;", res));
+                        self.line(&format!(
+                            "for (int64_t {} = 0; {} < {}{}len; {}++) {{",
+                            itmp, itmp, srctmp, acc, itmp
+                        ));
+                        self.indent += 1;
+                        self.line(&format!(
+                            "if ({}.call({}.env, {}{}{}[{}])) {{ {} = true; break; }}",
+                            ftmp, ftmp, srctmp, acc, ptr_field, itmp, res
+                        ));
+                        self.indent -= 1;
+                        self.line("}");
+                        res
+                    }
+                    "col.all" => {
+                        let res = self.fresh_tmp("allres");
+                        self.line(&format!("bool {} = true;", res));
+                        self.line(&format!(
+                            "for (int64_t {} = 0; {} < {}{}len; {}++) {{",
+                            itmp, itmp, srctmp, acc, itmp
+                        ));
+                        self.indent += 1;
+                        self.line(&format!(
+                            "if (!{}.call({}.env, {}{}{}[{}])) {{ {} = false; break; }}",
+                            ftmp, ftmp, srctmp, acc, ptr_field, itmp, res
+                        ));
+                        self.indent -= 1;
+                        self.line("}");
+                        res
+                    }
+                    _ => {
+                        self.line(&format!(
+                            "for (int64_t {} = 0; {} < {}{}len; {}++) {{",
+                            itmp, itmp, srctmp, acc, itmp
+                        ));
+                        self.indent += 1;
+                        self.line(&format!(
+                            "{}.call({}.env, {}{}{}[{}]);",
+                            ftmp, ftmp, srctmp, acc, ptr_field, itmp
+                        ));
+                        self.indent -= 1;
+                        self.line("}");
+                        "((void)0)".to_string()
+                    }
+                };
+                if let Some(dcall) = src_drop_call {
+                    self.line(&format!("{};", dcall));
+                }
+                out
             }
             "get" => {
                 let tname = base_ty.mangle_c_ident();
@@ -1920,6 +2802,21 @@ impl<'a> Codegen<'a> {
                 format!("(({}) + ({}))", recv_c, ac)
             }
             _ => "((void)0)".to_string(),
+        }
+    }
+
+    fn emit_hashmap_lookup_arg(&mut self, map_ty: &Type, arg: &Expr) -> String {
+        if let Type::HashMap(k, _) = map_ty {
+            if **k == Type::OwnedString {
+                return self.emit_str_like_arg(arg);
+            }
+        }
+        let arg_ty = self.expr_type(arg);
+        let c_expr = self.emit_expr_nomove(arg);
+        if matches!(arg_ty, Type::Ref { .. }) {
+            format!("(*({}))", c_expr)
+        } else {
+            c_expr
         }
     }
 
@@ -2027,15 +2924,31 @@ fn c_type(ty: &Type) -> String {
         Type::F64 => "double".to_string(),
         Type::Str => "const char*".to_string(),
         Type::OwnedString => "KryptString".to_string(),
-        Type::Ref { is_mut, inner } | Type::RawPtr { is_mut, inner } => {
+        Type::Ref { is_mut, inner } => {
+            if let Type::DynTrait(t) = inner.as_ref() {
+                format!("kr_Dyn_{}", sanitize_c_ident(t))
+            } else if *is_mut {
+                format!("{}*", c_type(inner))
+            } else {
+                format!("const {}*", c_type(inner))
+            }
+        }
+        Type::RawPtr { is_mut, inner } => {
             if *is_mut {
                 format!("{}*", c_type(inner))
             } else {
                 format!("const {}*", c_type(inner))
             }
         }
+        Type::DynTrait(t) => format!("kr_Dyn_{}", sanitize_c_ident(t)),
         Type::Struct(name) | Type::Enum(name) => name.clone(),
-        Type::Slice(_) | Type::Vec(_) | Type::Box(_) | Type::Option(_) | Type::Result(_, _) => {
+        Type::Slice(_)
+        | Type::Vec(_)
+        | Type::Box(_)
+        | Type::HashMap(_, _)
+        | Type::Option(_)
+        | Type::Result(_, _)
+        | Type::Fn { .. } => {
             ty.mangle_c_ident()
         }
         Type::TypeParam(_) => "void*".to_string(),

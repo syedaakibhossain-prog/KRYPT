@@ -7,10 +7,20 @@ use crate::types::{sanitize_c_ident, EnumInfo, FnSig, StructInfo, Type, VariantI
 #[derive(Debug, Clone)]
 pub enum CallTarget {
     Direct(String),
+    FnValue,
     Method { c_name: String, receiver: ReceiverKind },
+    DynMethod { trait_name: String, method: String },
     AssocFn { c_name: String },
     EnumVariant { enum_name: String, variant_name: String },
     Builtin(String),
+}
+
+#[derive(Debug, Clone)]
+pub struct DynTraitMethod {
+    pub name: String,
+    pub receiver_mut: bool,
+    pub params: Vec<Type>,
+    pub return_type: Type,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -20,6 +30,19 @@ pub struct FnTypeInfo {
     pub call_targets: HashMap<(usize, usize), CallTarget>,
     pub struct_init_names: HashMap<(usize, usize), String>,
     pub enum_variant_types: HashMap<(usize, usize), String>,
+    pub closure_ids: HashMap<(usize, usize), String>,
+    pub fn_value_refs: HashMap<(usize, usize), String>,
+    pub dyn_coercions: HashMap<(usize, usize), (String, String)>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ClosureDef {
+    pub c_name: String,
+    pub params: Vec<(String, Type)>,
+    pub return_type: Type,
+    pub captures: Vec<(String, Type)>,
+    pub body: Expr,
+    pub info: FnTypeInfo,
 }
 
 #[derive(Debug, Clone)]
@@ -29,12 +52,19 @@ pub struct CheckedModule {
     pub fns: BTreeMap<String, FnSig>,
     pub extern_fns: Vec<ExternFnDecl>,
     pub mono_fns: Vec<MonoFn>,
+    pub closures: Vec<ClosureDef>,
+    pub fn_wrappers: BTreeMap<String, Type>,
+    pub test_fns: Vec<String>,
     pub std_modules: BTreeSet<String>,
     pub option_types: BTreeSet<Type>,
     pub result_types: BTreeSet<(Type, Type)>,
     pub vec_types: BTreeSet<Type>,
     pub slice_types: BTreeSet<Type>,
     pub box_types: BTreeSet<Type>,
+    pub hashmap_types: BTreeSet<(Type, Type)>,
+    pub fn_types: BTreeSet<Type>,
+    pub dyn_traits: BTreeMap<String, Vec<DynTraitMethod>>,
+    pub dyn_vtable_impls: BTreeMap<(String, String), Type>,
 }
 
 #[derive(Debug, Clone)]
@@ -63,6 +93,7 @@ struct VarInfo {
     shared_borrows: usize,
     mut_borrowed: bool,
     borrows_from: Option<(String, bool)>,
+    has_captures: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -94,6 +125,9 @@ pub fn check_with_modules(
         method_templates: Vec::new(),
         mono_fns: Vec::new(),
         mono_fn_set: BTreeSet::new(),
+        closures: Vec::new(),
+        fn_wrappers: BTreeMap::new(),
+        test_fns: Vec::new(),
         std_modules: BTreeSet::new(),
         variant_to_enum: HashMap::new(),
         option_types: BTreeSet::new(),
@@ -101,12 +135,20 @@ pub fn check_with_modules(
         vec_types: BTreeSet::new(),
         slice_types: BTreeSet::new(),
         box_types: BTreeSet::new(),
+        hashmap_types: BTreeSet::new(),
+        fn_types: BTreeSet::new(),
         expr_types: HashMap::new(),
         let_types: HashMap::new(),
         call_targets: HashMap::new(),
         struct_init_names: HashMap::new(),
         enum_variant_types: HashMap::new(),
+        closure_ids: HashMap::new(),
+        fn_value_refs: HashMap::new(),
+        dyn_coercions: HashMap::new(),
+        dyn_traits: BTreeMap::new(),
+        dyn_vtable_impls: BTreeMap::new(),
         scopes: Vec::new(),
+        closure_captures: Vec::new(),
         current_return: Type::Unit,
         current_self_ty: None,
         current_type_subst: BTreeMap::new(),
@@ -123,12 +165,19 @@ pub fn check_with_modules(
         fns: checker.fns,
         extern_fns: checker.extern_fns,
         mono_fns: checker.mono_fns,
+        closures: checker.closures,
+        fn_wrappers: checker.fn_wrappers,
+        test_fns: checker.test_fns,
         std_modules: checker.std_modules,
         option_types: checker.option_types,
         result_types: checker.result_types,
         vec_types: checker.vec_types,
         slice_types: checker.slice_types,
         box_types: checker.box_types,
+        hashmap_types: checker.hashmap_types,
+        fn_types: checker.fn_types,
+        dyn_traits: checker.dyn_traits,
+        dyn_vtable_impls: checker.dyn_vtable_impls,
     })
 }
 
@@ -146,6 +195,9 @@ struct Checker {
     method_templates: Vec<MethodTemplate>,
     mono_fns: Vec<MonoFn>,
     mono_fn_set: BTreeSet<String>,
+    closures: Vec<ClosureDef>,
+    fn_wrappers: BTreeMap<String, Type>,
+    test_fns: Vec<String>,
     std_modules: BTreeSet<String>,
     variant_to_enum: HashMap<String, String>,
     option_types: BTreeSet<Type>,
@@ -153,12 +205,20 @@ struct Checker {
     vec_types: BTreeSet<Type>,
     slice_types: BTreeSet<Type>,
     box_types: BTreeSet<Type>,
+    hashmap_types: BTreeSet<(Type, Type)>,
+    fn_types: BTreeSet<Type>,
     expr_types: HashMap<(usize, usize), Type>,
     let_types: HashMap<(usize, usize), Type>,
     call_targets: HashMap<(usize, usize), CallTarget>,
     struct_init_names: HashMap<(usize, usize), String>,
     enum_variant_types: HashMap<(usize, usize), String>,
+    closure_ids: HashMap<(usize, usize), String>,
+    fn_value_refs: HashMap<(usize, usize), String>,
+    dyn_coercions: HashMap<(usize, usize), (String, String)>,
+    dyn_traits: BTreeMap<String, Vec<DynTraitMethod>>,
+    dyn_vtable_impls: BTreeMap<(String, String), Type>,
     scopes: Vec<HashMap<String, VarInfo>>,
+    closure_captures: Vec<(usize, BTreeMap<String, Type>)>,
     current_return: Type,
     current_self_ty: Option<Type>,
     current_type_subst: BTreeMap<String, Type>,
@@ -316,6 +376,31 @@ impl Checker {
                             }
                             None => Type::Unit,
                         };
+                        if f.is_test {
+                            if !params.is_empty() {
+                                return Err(Diagnostic::error(
+                                    format!("'@test' function '{}' cannot take parameters", f.name),
+                                    f.span,
+                                ));
+                            }
+                            let valid_test_ret = ret == Type::Unit
+                                || matches!(
+                                    &ret,
+                                    Type::Result(ok, err)
+                                        if **ok == Type::Unit
+                                            && matches!(err.as_ref(), Type::Str | Type::OwnedString)
+                                );
+                            if !valid_test_ret {
+                                return Err(Diagnostic::error(
+                                    format!(
+                                        "'@test' function '{}' must return '()' or 'Result[(), str/String]', found '{}'",
+                                        f.name, ret
+                                    ),
+                                    f.span,
+                                ));
+                            }
+                            self.test_fns.push(f.name.clone());
+                        }
                         self.fns.insert(
                             f.name.clone(),
                             FnSig {
@@ -327,6 +412,12 @@ impl Checker {
                             },
                         );
                     } else {
+                        if f.is_test {
+                            return Err(Diagnostic::error(
+                                format!("'@test' function '{}' cannot have generic parameters", f.name),
+                                f.span,
+                            ));
+                        }
                         self.generic_fns.insert(f.name.clone(), f.clone());
                     }
                 }
@@ -534,6 +625,13 @@ impl Checker {
         match &t.kind {
             TypeExprKind::Unit => Ok(Type::Unit),
             TypeExprKind::Ref { is_mut, inner } => {
+                if let TypeExprKind::DynTrait(trait_name) = &inner.kind {
+                    self.ensure_dyn_trait_resolved(trait_name, inner.span)?;
+                    return Ok(Type::Ref {
+                        is_mut: *is_mut,
+                        inner: Box::new(Type::DynTrait(trait_name.clone())),
+                    });
+                }
                 let inner_ty = self.resolve_type(inner)?;
                 Ok(Type::Ref {
                     is_mut: *is_mut,
@@ -553,6 +651,26 @@ impl Checker {
                 self.register_generic_type(&sl);
                 Ok(sl)
             }
+            TypeExprKind::Fn { params, ret } => {
+                let mut p_tys = Vec::new();
+                for p in params {
+                    p_tys.push(self.resolve_type(p)?);
+                }
+                let r_ty = self.resolve_type(ret)?;
+                let fty = Type::Fn {
+                    params: p_tys,
+                    ret: Box::new(r_ty),
+                };
+                self.register_generic_type(&fty);
+                Ok(fty)
+            }
+            TypeExprKind::DynTrait(trait_name) => Err(Diagnostic::error(
+                format!(
+                    "trait object 'dyn {}' must be behind a reference ('&dyn {}' or '&mut dyn {}')",
+                    trait_name, trait_name, trait_name
+                ),
+                t.span,
+            )),
             TypeExprKind::Named(name, args) => self.resolve_named_type(name, args, t.span),
         }
     }
@@ -632,6 +750,28 @@ impl Checker {
                 }
                 let inner = self.resolve_type(&args[0])?;
                 let ty = Type::Box(Box::new(inner));
+                self.register_generic_type(&ty);
+                Ok(ty)
+            }
+            "HashMap" => {
+                if args.len() != 2 {
+                    return Err(Diagnostic::error(
+                        "HashMap[..., ...] expects exactly 2 type arguments",
+                        span,
+                    ));
+                }
+                let k = self.resolve_type(&args[0])?;
+                if !is_hashable_key(&k) {
+                    return Err(Diagnostic::error(
+                        format!(
+                            "HashMap key type '{}' must be an integer, bool, str, or String",
+                            k
+                        ),
+                        args[0].span,
+                    ));
+                }
+                let v = self.resolve_type(&args[1])?;
+                let ty = Type::HashMap(Box::new(k), Box::new(v));
                 self.register_generic_type(&ty);
                 Ok(ty)
             }
@@ -829,6 +969,18 @@ impl Checker {
                 self.register_generic_type(inner);
                 self.box_types.insert((**inner).clone());
             }
+            Type::HashMap(k, v) => {
+                self.register_generic_type(k);
+                self.register_generic_type(v);
+                self.hashmap_types.insert(((**k).clone(), (**v).clone()));
+            }
+            Type::Fn { params, ret } => {
+                for p in params {
+                    self.register_generic_type(p);
+                }
+                self.register_generic_type(ret);
+                self.fn_types.insert(ty.clone());
+            }
             Type::Ref { inner, .. } | Type::RawPtr { inner, .. } => self.register_generic_type(inner),
             _ => {}
         }
@@ -934,6 +1086,7 @@ impl Checker {
                     shared_borrows: 0,
                     mut_borrowed: false,
                     borrows_from: None,
+                    has_captures: false,
                 },
             );
         }
@@ -948,6 +1101,7 @@ impl Checker {
                     shared_borrows: 0,
                     mut_borrowed: false,
                     borrows_from: None,
+                    has_captures: false,
                 },
             );
         }
@@ -957,6 +1111,9 @@ impl Checker {
         let saved_call_targets = std::mem::take(&mut self.call_targets);
         let saved_struct_inits = std::mem::take(&mut self.struct_init_names);
         let saved_enum_variants = std::mem::take(&mut self.enum_variant_types);
+        let saved_closure_ids = std::mem::take(&mut self.closure_ids);
+        let saved_fn_value_refs = std::mem::take(&mut self.fn_value_refs);
+        let saved_dyn_coercions = std::mem::take(&mut self.dyn_coercions);
 
         let returns_on_all_paths = self.check_block(&f.body)?;
         self.pop_scope();
@@ -967,6 +1124,9 @@ impl Checker {
             call_targets: std::mem::replace(&mut self.call_targets, saved_call_targets),
             struct_init_names: std::mem::replace(&mut self.struct_init_names, saved_struct_inits),
             enum_variant_types: std::mem::replace(&mut self.enum_variant_types, saved_enum_variants),
+            closure_ids: std::mem::replace(&mut self.closure_ids, saved_closure_ids),
+            fn_value_refs: std::mem::replace(&mut self.fn_value_refs, saved_fn_value_refs),
+            dyn_coercions: std::mem::replace(&mut self.dyn_coercions, saved_dyn_coercions),
         };
 
         if ret != Type::Unit && !returns_on_all_paths {
@@ -1026,9 +1186,13 @@ impl Checker {
     }
 
     fn lookup_var(&self, name: &str) -> Option<&VarInfo> {
-        for scope in self.scopes.iter().rev() {
+        self.lookup_var_with_depth(name).map(|(info, _)| info)
+    }
+
+    fn lookup_var_with_depth(&self, name: &str) -> Option<(&VarInfo, usize)> {
+        for (idx, scope) in self.scopes.iter().enumerate().rev() {
             if let Some(info) = scope.get(name) {
-                return Some(info);
+                return Some((info, idx));
             }
         }
         None
@@ -1131,7 +1295,7 @@ impl Checker {
                 };
 
                 let final_ty = if let Some(expected) = annotated {
-                    self.expect_type(&expected, &val_ty, value.span)?;
+                    self.expect_or_coerce(&expected, &val_ty, value.span)?;
                     expected
                 } else {
                     if val_ty == Type::Never {
@@ -1147,6 +1311,7 @@ impl Checker {
                 self.let_types
                     .insert((stmt.span.start, stmt.span.end), final_ty.clone());
 
+                let has_captures = self.expr_has_captures(value);
                 self.insert_var(
                     name.clone(),
                     VarInfo {
@@ -1156,6 +1321,7 @@ impl Checker {
                         shared_borrows: 0,
                         mut_borrowed: false,
                         borrows_from,
+                        has_captures,
                     },
                 );
                 Ok(false)
@@ -1178,7 +1344,13 @@ impl Checker {
                             }
                         }
                         let ty = self.check_expr(expr, Some(&expected))?;
-                        self.expect_type(&expected, &ty, expr.span)?;
+                        self.expect_or_coerce(&expected, &ty, expr.span)?;
+                        if self.expr_has_captures(expr) {
+                            return Err(Diagnostic::error(
+                                "cannot return a closure that captures local variables",
+                                expr.span,
+                            ));
+                        }
                     }
                     None => {
                         if expected != Type::Unit {
@@ -1300,6 +1472,7 @@ impl Checker {
                         shared_borrows: 0,
                         mut_borrowed: false,
                         borrows_from: None,
+                        has_captures: false,
                     },
                 );
                 self.loop_depth += 1;
@@ -1416,6 +1589,7 @@ impl Checker {
                         shared_borrows: 0,
                         mut_borrowed: false,
                         borrows_from: None,
+                        has_captures: false,
                     },
                 );
                 Ok(())
@@ -1499,6 +1673,7 @@ impl Checker {
                 shared_borrows: 0,
                 mut_borrowed: false,
                 borrows_from: None,
+                has_captures: false,
             },
         );
     }
@@ -1692,7 +1867,7 @@ impl Checker {
         };
 
         let val_ty = self.check_expr(value, Some(&target_ty))?;
-        self.expect_type(&target_ty, &val_ty, value.span)?;
+        self.expect_or_coerce(&target_ty, &val_ty, value.span)?;
         if op != AssignOp::Assign && !target_ty.is_numeric() {
             return Err(Diagnostic::error(
                 format!(
@@ -1777,16 +1952,19 @@ impl Checker {
         match &expr.kind {
             ExprKind::Var(name) => {
                 self.ensure_usable(name, expr.span)?;
-                let info = self.lookup_var(name).ok_or_else(|| {
-                    Diagnostic::error(format!("cannot find variable '{}'", name), expr.span)
-                })?;
-                if info.mut_borrowed {
+                let (ty, depth, mut_borrowed) = {
+                    let (info, d) = self.lookup_var_with_depth(name).ok_or_else(|| {
+                        Diagnostic::error(format!("cannot find variable '{}'", name), expr.span)
+                    })?;
+                    (info.ty.clone(), d, info.mut_borrowed)
+                };
+                if mut_borrowed {
                     return Err(Diagnostic::error(
                         format!("cannot read '{}' while it is mutably borrowed", name),
                         expr.span,
                     ));
                 }
-                let ty = info.ty.clone();
+                self.record_capture_if_outer(name, &ty, depth, expr.span)?;
                 self.record_expr_type(expr.span, ty.clone());
                 Ok(ty)
             }
@@ -1837,11 +2015,21 @@ impl Checker {
                     vty
                 } else {
                     let first_ty = self.check_expr(&elements[0], elem_exp)?;
+                    let elem_ty = if let Some(exp) = elem_exp {
+                        if Self::is_dyn_ref_type(exp) {
+                            self.expect_or_coerce(exp, &first_ty, elements[0].span)?;
+                            exp.clone()
+                        } else {
+                            first_ty
+                        }
+                    } else {
+                        first_ty
+                    };
                     for el in &elements[1..] {
-                        let ety = self.check_expr(el, Some(&first_ty))?;
-                        self.expect_type(&first_ty, &ety, el.span)?;
+                        let ety = self.check_expr(el, Some(&elem_ty))?;
+                        self.expect_or_coerce(&elem_ty, &ety, el.span)?;
                     }
-                    let vty = Type::Vec(Box::new(first_ty));
+                    let vty = Type::Vec(Box::new(elem_ty));
                     self.register_generic_type(&vty);
                     vty
                 }
@@ -1891,6 +2079,29 @@ impl Checker {
                         }
                     } else {
                         unreachable!()
+                    }
+                } else if self.lookup_var(name).is_none() {
+                    if let Some(sig) = self.fns.get(name).cloned() {
+                        if sig.is_unsafe || sig.is_extern {
+                            return Err(Diagnostic::error(
+                                format!(
+                                    "cannot use unsafe/extern function '{}' as a safe fn value",
+                                    name
+                                ),
+                                expr.span,
+                            ));
+                        }
+                        let fty = Type::Fn {
+                            params: sig.params.iter().map(|(_, t)| t.clone()).collect(),
+                            ret: Box::new(sig.return_type.clone()),
+                        };
+                        self.register_generic_type(&fty);
+                        self.fn_wrappers.insert(name.clone(), fty.clone());
+                        self.fn_value_refs
+                            .insert((expr.span.start, expr.span.end), name.clone());
+                        fty
+                    } else {
+                        self.consume_var(name, expr.span)?
                     }
                 } else {
                     self.consume_var(name, expr.span)?
@@ -2130,6 +2341,9 @@ impl Checker {
                 }
                 to_ty
             }
+            ExprKind::Closure { params, ret, body } => {
+                self.check_closure(params, ret.as_ref(), body, expected, None, expr.span)?
+            }
             ExprKind::StructInit {
                 name,
                 type_args,
@@ -2218,7 +2432,7 @@ impl Checker {
                             )
                         })?;
                     let actual_fty = self.check_expr(fexpr, Some(&expected_fty))?;
-                    self.expect_type(&expected_fty, &actual_fty, fexpr.span)?;
+                    self.expect_or_coerce(&expected_fty, &actual_fty, fexpr.span)?;
                 }
                 Type::Struct(sname)
             }
@@ -2365,15 +2579,46 @@ impl Checker {
         expected: Option<&Type>,
         span: Span,
     ) -> Result<Type, Diagnostic> {
+        let call_fn_value = match &callee.kind {
+            ExprKind::Var(n) => self.lookup_var(n).is_some(),
+            ExprKind::TypeApp { .. } => false,
+            _ => true,
+        };
+        if call_fn_value {
+            let callee_ty = self.check_expr(callee, None)?;
+            match callee_ty {
+                Type::Fn { params, ret } => {
+                    if args.len() != params.len() {
+                        return Err(Diagnostic::error(
+                            format!(
+                                "function value expects {} argument(s), got {}",
+                                params.len(),
+                                args.len()
+                            ),
+                            span,
+                        ));
+                    }
+                    for (arg, pty) in args.iter().zip(params.iter()) {
+                        let aty = self.check_expr(arg, Some(pty))?;
+                        self.expect_or_coerce(pty, &aty, arg.span)?;
+                    }
+                    self.call_targets
+                        .insert((span.start, span.end), CallTarget::FnValue);
+                    return Ok(*ret);
+                }
+                other => {
+                    return Err(Diagnostic::error(
+                        format!("cannot call value of non-function type '{}'", other),
+                        callee.span,
+                    ));
+                }
+            }
+        }
+
         let (name, explicit_type_args) = match &callee.kind {
             ExprKind::Var(n) => (n.clone(), Vec::new()),
             ExprKind::TypeApp { name, type_args } => (name.clone(), type_args.clone()),
-            _ => {
-                return Err(Diagnostic::error(
-                    "callee must be a function or variant name",
-                    callee.span,
-                ));
-            }
+            _ => unreachable!(),
         };
 
         // Built-ins
@@ -2408,7 +2653,17 @@ impl Checker {
                     _ => None,
                 };
                 let inner_ty = self.check_expr(&args[0], inner_exp)?;
-                let opt = Type::Option(Box::new(inner_ty));
+                let final_inner = if let Some(exp_inner) = inner_exp {
+                    if Self::is_dyn_ref_type(exp_inner) {
+                        self.expect_or_coerce(exp_inner, &inner_ty, args[0].span)?;
+                        exp_inner.clone()
+                    } else {
+                        inner_ty
+                    }
+                } else {
+                    inner_ty
+                };
+                let opt = Type::Option(Box::new(final_inner));
                 self.register_generic_type(&opt);
                 self.call_targets
                     .insert((span.start, span.end), CallTarget::Builtin(name));
@@ -2428,8 +2683,14 @@ impl Checker {
                     }
                 };
                 let ok_ty = self.check_expr(&args[0], ok_exp)?;
-                self.expect_type(ok_exp.unwrap(), &ok_ty, args[0].span)?;
-                let res = Type::Result(Box::new(ok_ty), Box::new(err_ty));
+                let exp_ok = ok_exp.unwrap();
+                self.expect_or_coerce(exp_ok, &ok_ty, args[0].span)?;
+                let final_ok = if Self::is_dyn_ref_type(exp_ok) {
+                    exp_ok.clone()
+                } else {
+                    ok_ty
+                };
+                let res = Type::Result(Box::new(final_ok), Box::new(err_ty));
                 self.register_generic_type(&res);
                 self.call_targets
                     .insert((span.start, span.end), CallTarget::Builtin(name));
@@ -2449,8 +2710,14 @@ impl Checker {
                     }
                 };
                 let err_ty = self.check_expr(&args[0], err_exp)?;
-                self.expect_type(err_exp.unwrap(), &err_ty, args[0].span)?;
-                let res = Type::Result(Box::new(ok_ty), Box::new(err_ty));
+                let exp_err = err_exp.unwrap();
+                self.expect_or_coerce(exp_err, &err_ty, args[0].span)?;
+                let final_err = if Self::is_dyn_ref_type(exp_err) {
+                    exp_err.clone()
+                } else {
+                    err_ty
+                };
+                let res = Type::Result(Box::new(ok_ty), Box::new(final_err));
                 self.register_generic_type(&res);
                 self.call_targets
                     .insert((span.start, span.end), CallTarget::Builtin(name));
@@ -2476,7 +2743,7 @@ impl Checker {
                 }
                 for (arg, expected_ty) in args.iter().zip(variant.fields.iter()) {
                     let aty = self.check_expr(arg, Some(expected_ty))?;
-                    self.expect_type(expected_ty, &aty, arg.span)?;
+                    self.expect_or_coerce(expected_ty, &aty, arg.span)?;
                 }
                 self.call_targets.insert(
                     (span.start, span.end),
@@ -2594,7 +2861,7 @@ impl Checker {
                     let expected_pty = self.resolve_type(&param.ty)?;
                     self.current_type_subst = saved;
                     let aty = self.check_expr(arg, Some(&expected_pty))?;
-                    self.expect_type(&expected_pty, &aty, arg.span)?;
+                    self.expect_or_coerce(&expected_pty, &aty, arg.span)?;
                 }
             } else {
                 let mut arg_types = Vec::new();
@@ -2660,7 +2927,7 @@ impl Checker {
 
         for (arg, (_, param_ty)) in args.iter().zip(sig.params.iter()) {
             let aty = self.check_expr(arg, Some(param_ty))?;
-            self.expect_type(param_ty, &aty, arg.span)?;
+            self.expect_or_coerce(param_ty, &aty, arg.span)?;
         }
 
         self.call_targets
@@ -2766,13 +3033,60 @@ impl Checker {
                 );
                 return Ok(bty);
             }
+            ExprKind::Var(name) if name == "HashMap" && method == "new" => {
+                if !args.is_empty() {
+                    return Err(Diagnostic::error("HashMap.new() expects 0 arguments", span));
+                }
+                let (k, v) = match expected {
+                    Some(Type::HashMap(k, v)) => ((**k).clone(), (**v).clone()),
+                    _ => {
+                        return Err(Diagnostic::error(
+                            "cannot infer key/value types for HashMap.new(); use 'let mut m: HashMap[K, V] = HashMap.new()' or 'HashMap[K, V].new()'",
+                            span,
+                        ));
+                    }
+                };
+                let hty = Type::HashMap(Box::new(k), Box::new(v));
+                self.register_generic_type(&hty);
+                self.call_targets.insert(
+                    (span.start, span.end),
+                    CallTarget::Builtin("HashMap.new".to_string()),
+                );
+                return Ok(hty);
+            }
+            ExprKind::TypeApp { name, type_args } if name == "HashMap" && method == "new" => {
+                if !args.is_empty() || type_args.len() != 2 {
+                    return Err(Diagnostic::error(
+                        "HashMap[K, V].new() expects 0 arguments and 2 type args",
+                        span,
+                    ));
+                }
+                let k = self.resolve_type(&type_args[0])?;
+                if !is_hashable_key(&k) {
+                    return Err(Diagnostic::error(
+                        format!(
+                            "HashMap key type '{}' must be an integer, bool, str, or String",
+                            k
+                        ),
+                        type_args[0].span,
+                    ));
+                }
+                let v = self.resolve_type(&type_args[1])?;
+                let hty = Type::HashMap(Box::new(k), Box::new(v));
+                self.register_generic_type(&hty);
+                self.call_targets.insert(
+                    (span.start, span.end),
+                    CallTarget::Builtin("HashMap.new".to_string()),
+                );
+                return Ok(hty);
+            }
             ExprKind::TypeApp { name, type_args } if name == "Box" && method == "new" => {
                 if args.len() != 1 || type_args.len() != 1 {
                     return Err(Diagnostic::error("Box[T].new(val) expects 1 argument and 1 type arg", span));
                 }
                 let inner = self.resolve_type(&type_args[0])?;
                 let val_ty = self.check_expr(&args[0], Some(&inner))?;
-                self.expect_type(&inner, &val_ty, args[0].span)?;
+                self.expect_or_coerce(&inner, &val_ty, args[0].span)?;
                 let bty = Type::Box(Box::new(inner));
                 self.register_generic_type(&bty);
                 self.call_targets.insert(
@@ -2780,6 +3094,53 @@ impl Checker {
                     CallTarget::Builtin("Box.new".to_string()),
                 );
                 return Ok(bty);
+            }
+            ExprKind::Var(name) if name == "HashMap" && method == "new" => {
+                if !args.is_empty() {
+                    return Err(Diagnostic::error("HashMap.new() expects 0 arguments", span));
+                }
+                let (k, v) = match expected {
+                    Some(Type::HashMap(k, v)) => ((**k).clone(), (**v).clone()),
+                    _ => {
+                        return Err(Diagnostic::error(
+                            "cannot infer key/value types for HashMap.new(); use 'let mut m: HashMap[K, V] = HashMap.new()' or 'HashMap[K, V].new()'",
+                            span,
+                        ));
+                    }
+                };
+                let hty = Type::HashMap(Box::new(k), Box::new(v));
+                self.register_generic_type(&hty);
+                self.call_targets.insert(
+                    (span.start, span.end),
+                    CallTarget::Builtin("HashMap.new".to_string()),
+                );
+                return Ok(hty);
+            }
+            ExprKind::TypeApp { name, type_args } if name == "HashMap" && method == "new" => {
+                if !args.is_empty() || type_args.len() != 2 {
+                    return Err(Diagnostic::error(
+                        "HashMap[K, V].new() expects 0 arguments and 2 type args",
+                        span,
+                    ));
+                }
+                let k = self.resolve_type(&type_args[0])?;
+                if !is_hashable_key(&k) {
+                    return Err(Diagnostic::error(
+                        format!(
+                            "HashMap key type '{}' must be an integer, bool, str, or String",
+                            k
+                        ),
+                        type_args[0].span,
+                    ));
+                }
+                let v = self.resolve_type(&type_args[1])?;
+                let hty = Type::HashMap(Box::new(k), Box::new(v));
+                self.register_generic_type(&hty);
+                self.call_targets.insert(
+                    (span.start, span.end),
+                    CallTarget::Builtin("HashMap.new".to_string()),
+                );
+                return Ok(hty);
             }
             ExprKind::Var(name) if self.enums.contains_key(name) => {
                 let einfo = self.enums.get(name).unwrap().clone();
@@ -2807,7 +3168,7 @@ impl Checker {
                 }
                 for (arg, expected_ty) in args.iter().zip(variant.fields.iter()) {
                     let aty = self.check_expr(arg, Some(expected_ty))?;
-                    self.expect_type(expected_ty, &aty, arg.span)?;
+                    self.expect_or_coerce(expected_ty, &aty, arg.span)?;
                 }
                 self.call_targets.insert(
                     (span.start, span.end),
@@ -2840,9 +3201,13 @@ impl Checker {
         let recv_ty = self.check_expr_borrow_read(receiver)?;
         let base_ty = peel_ref(&recv_ty).clone();
 
+        if let Type::DynTrait(trait_name) = &base_ty {
+            return self.check_dyn_method_call(&recv_ty, trait_name, method, args, span);
+        }
+
         // Built-in methods on str, String, Vec, Slice, Box, RawPtr
         match (&base_ty, method) {
-            (Type::Str | Type::OwnedString | Type::Vec(_) | Type::Slice(_), "len") => {
+            (Type::Str | Type::OwnedString | Type::Vec(_) | Type::Slice(_) | Type::HashMap(_, _), "len") => {
                 if !args.is_empty() {
                     return Err(Diagnostic::error(".len() takes 0 arguments", span));
                 }
@@ -2852,7 +3217,7 @@ impl Checker {
                 );
                 return Ok(Type::I64);
             }
-            (Type::Vec(_) | Type::Slice(_), "is_empty") => {
+            (Type::Vec(_) | Type::Slice(_) | Type::HashMap(_, _), "is_empty") => {
                 if !args.is_empty() {
                     return Err(Diagnostic::error(".is_empty() takes 0 arguments", span));
                 }
@@ -2861,6 +3226,102 @@ impl Checker {
                     CallTarget::Builtin("is_empty".to_string()),
                 );
                 return Ok(Type::Bool);
+            }
+            (Type::Str | Type::OwnedString, "contains" | "starts_with" | "ends_with") => {
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(
+                        format!(".{}(s) takes 1 argument", method),
+                        span,
+                    ));
+                }
+                self.check_str_like_arg(&args[0])?;
+                self.call_targets.insert(
+                    (span.start, span.end),
+                    CallTarget::Builtin(format!("str.{}", method)),
+                );
+                return Ok(Type::Bool);
+            }
+            (Type::Str | Type::OwnedString, "trim") => {
+                if !args.is_empty() {
+                    return Err(Diagnostic::error(".trim() takes 0 arguments", span));
+                }
+                self.call_targets.insert(
+                    (span.start, span.end),
+                    CallTarget::Builtin("str.trim".to_string()),
+                );
+                return Ok(Type::OwnedString);
+            }
+            (Type::Str | Type::OwnedString, "split") => {
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(".split(delim) takes 1 argument", span));
+                }
+                self.check_str_like_arg(&args[0])?;
+                let vty = Type::Vec(Box::new(Type::OwnedString));
+                self.register_generic_type(&vty);
+                self.call_targets.insert(
+                    (span.start, span.end),
+                    CallTarget::Builtin("str.split".to_string()),
+                );
+                return Ok(vty);
+            }
+            (Type::HashMap(k, v), "insert") => {
+                if args.len() != 2 {
+                    return Err(Diagnostic::error(".insert(key, val) takes 2 arguments", span));
+                }
+                self.ensure_mut_receiver(receiver, "HashMap", span)?;
+                let kty = self.check_expr(&args[0], Some(k))?;
+                self.expect_type(k, &kty, args[0].span)?;
+                let vty = self.check_expr(&args[1], Some(v))?;
+                self.expect_or_coerce(v, &vty, args[1].span)?;
+                self.call_targets.insert(
+                    (span.start, span.end),
+                    CallTarget::Builtin("HashMap.insert".to_string()),
+                );
+                return Ok(Type::Unit);
+            }
+            (Type::HashMap(k, v), "get") => {
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(".get(key) takes 1 argument", span));
+                }
+                if !v.is_copy() {
+                    return Err(Diagnostic::error(
+                        format!("cannot .get() non-Copy value type '{}' from HashMap", v),
+                        span,
+                    ));
+                }
+                self.check_hashmap_lookup_key(k, &args[0])?;
+                let opt = Type::Option(v.clone());
+                self.register_generic_type(&opt);
+                self.call_targets.insert(
+                    (span.start, span.end),
+                    CallTarget::Builtin("HashMap.get".to_string()),
+                );
+                return Ok(opt);
+            }
+            (Type::HashMap(k, _), "contains_key") => {
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(".contains_key(key) takes 1 argument", span));
+                }
+                self.check_hashmap_lookup_key(k, &args[0])?;
+                self.call_targets.insert(
+                    (span.start, span.end),
+                    CallTarget::Builtin("HashMap.contains_key".to_string()),
+                );
+                return Ok(Type::Bool);
+            }
+            (Type::HashMap(k, v), "remove") => {
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(".remove(key) takes 1 argument", span));
+                }
+                self.ensure_mut_receiver(receiver, "HashMap", span)?;
+                self.check_hashmap_lookup_key(k, &args[0])?;
+                let opt = Type::Option(v.clone());
+                self.register_generic_type(&opt);
+                self.call_targets.insert(
+                    (span.start, span.end),
+                    CallTarget::Builtin("HashMap.remove".to_string()),
+                );
+                return Ok(opt);
             }
             (Type::OwnedString, "clone") => {
                 if !args.is_empty() {
@@ -2901,7 +3362,7 @@ impl Checker {
                 }
                 self.ensure_mut_receiver(receiver, "Vec", span)?;
                 let aty = self.check_expr(&args[0], Some(elem))?;
-                self.expect_type(elem, &aty, args[0].span)?;
+                self.expect_or_coerce(elem, &aty, args[0].span)?;
                 self.call_targets.insert(
                     (span.start, span.end),
                     CallTarget::Builtin("Vec.push".to_string()),
@@ -2988,6 +3449,85 @@ impl Checker {
                     CallTarget::Builtin("Vec.clone".to_string()),
                 );
                 return Ok(Type::Vec(elem.clone()));
+            }
+            (Type::Vec(elem) | Type::Slice(elem), "map") => {
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(".map(fn) takes 1 argument", span));
+                }
+                if !elem.is_copy() {
+                    return Err(Diagnostic::error(
+                        format!("cannot .map() non-Copy element type '{}'", elem),
+                        span,
+                    ));
+                }
+                let fn_ty = self.check_fn_arg_with_params(&args[0], &[(*elem).as_ref().clone()], None)?;
+                let ret_ty = match fn_ty {
+                    Type::Fn { ret, .. } => *ret,
+                    _ => unreachable!(),
+                };
+                let out_vec = Type::Vec(Box::new(ret_ty));
+                self.register_generic_type(&out_vec);
+                self.call_targets.insert(
+                    (span.start, span.end),
+                    CallTarget::Builtin("col.map".to_string()),
+                );
+                return Ok(out_vec);
+            }
+            (Type::Vec(elem) | Type::Slice(elem), "filter") => {
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(".filter(pred) takes 1 argument", span));
+                }
+                if !elem.is_copy() {
+                    return Err(Diagnostic::error(
+                        format!("cannot .filter() non-Copy element type '{}'", elem),
+                        span,
+                    ));
+                }
+                self.check_fn_arg_with_params(&args[0], &[(*elem).as_ref().clone()], Some(&Type::Bool))?;
+                let out_vec = Type::Vec(elem.clone());
+                self.register_generic_type(&out_vec);
+                self.call_targets.insert(
+                    (span.start, span.end),
+                    CallTarget::Builtin("col.filter".to_string()),
+                );
+                return Ok(out_vec);
+            }
+            (Type::Vec(elem) | Type::Slice(elem), "any" | "all") => {
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(
+                        format!(".{}(pred) takes 1 argument", method),
+                        span,
+                    ));
+                }
+                if !elem.is_copy() {
+                    return Err(Diagnostic::error(
+                        format!("cannot .{}() non-Copy element type '{}'", method, elem),
+                        span,
+                    ));
+                }
+                self.check_fn_arg_with_params(&args[0], &[(*elem).as_ref().clone()], Some(&Type::Bool))?;
+                self.call_targets.insert(
+                    (span.start, span.end),
+                    CallTarget::Builtin(format!("col.{}", method)),
+                );
+                return Ok(Type::Bool);
+            }
+            (Type::Vec(elem) | Type::Slice(elem), "for_each") => {
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(".for_each(fn) takes 1 argument", span));
+                }
+                if !elem.is_copy() {
+                    return Err(Diagnostic::error(
+                        format!("cannot .for_each() non-Copy element type '{}'", elem),
+                        span,
+                    ));
+                }
+                self.check_fn_arg_with_params(&args[0], &[(*elem).as_ref().clone()], Some(&Type::Unit))?;
+                self.call_targets.insert(
+                    (span.start, span.end),
+                    CallTarget::Builtin("col.for_each".to_string()),
+                );
+                return Ok(Type::Unit);
             }
             (Type::Box(inner), "into_inner") => {
                 if !args.is_empty() {
@@ -3107,7 +3647,7 @@ impl Checker {
             let sig = self.check_fn(&tpl.fn_def, Some(self_ty), template_subst.clone(), c_name.clone())?;
             for (arg, (_, pty)) in args.iter().zip(sig.params.iter()) {
                 let aty = self.check_expr(arg, Some(pty))?;
-                self.expect_type(pty, &aty, arg.span)?;
+                self.expect_or_coerce(pty, &aty, arg.span)?;
             }
             self.call_targets
                 .insert((span.start, span.end), CallTarget::AssocFn { c_name });
@@ -3197,7 +3737,7 @@ impl Checker {
 
         for (arg, (_, pty)) in args.iter().zip(sig.params.iter()) {
             let aty = self.check_expr(arg, Some(pty))?;
-            self.expect_type(pty, &aty, arg.span)?;
+            self.expect_or_coerce(pty, &aty, arg.span)?;
         }
 
         self.call_targets.insert(
@@ -3279,7 +3819,10 @@ impl Checker {
 
     fn consume_var(&mut self, name: &str, span: Span) -> Result<Type, Diagnostic> {
         self.ensure_usable(name, span)?;
-        let info = self.lookup_var(name).unwrap().clone();
+        let (info, depth) = {
+            let (i, d) = self.lookup_var_with_depth(name).unwrap();
+            (i.clone(), d)
+        };
         if !info.ty.is_copy() {
             if info.shared_borrows > 0 || info.mut_borrowed {
                 return Err(Diagnostic::error(
@@ -3296,7 +3839,260 @@ impl Checker {
                 span,
             ));
         }
+        self.record_capture_if_outer(name, &info.ty, depth, span)?;
         Ok(info.ty)
+    }
+
+    fn is_dyn_ref_type(ty: &Type) -> bool {
+        matches!(ty, Type::Ref { inner, .. } if matches!(inner.as_ref(), Type::DynTrait(_)))
+    }
+
+    fn type_expr_uses_self(te: &TypeExpr) -> bool {
+        match &te.kind {
+            TypeExprKind::Named(n, args) => n == "Self" || args.iter().any(Self::type_expr_uses_self),
+            TypeExprKind::Ref { inner, .. }
+            | TypeExprKind::Ptr { inner, .. }
+            | TypeExprKind::Slice(inner) => Self::type_expr_uses_self(inner),
+            TypeExprKind::Fn { params, ret } => {
+                params.iter().any(Self::type_expr_uses_self) || Self::type_expr_uses_self(ret)
+            }
+            TypeExprKind::DynTrait(_) | TypeExprKind::Unit => false,
+        }
+    }
+
+    fn ensure_dyn_trait_resolved(&mut self, trait_name: &str, span: Span) -> Result<(), Diagnostic> {
+        if self.dyn_traits.contains_key(trait_name) {
+            return Ok(());
+        }
+        let trait_def = self
+            .traits
+            .get(trait_name)
+            .cloned()
+            .ok_or_else(|| Diagnostic::error(format!("unknown trait '{}'", trait_name), span))?;
+
+        let saved_self = self.current_self_ty.take();
+        let saved_subst = std::mem::take(&mut self.current_type_subst);
+        let mut methods = Vec::new();
+        for m in &trait_def.methods {
+            let receiver_mut = match m.receiver {
+                Some(ReceiverKind::Ref { is_mut }) => is_mut,
+                _ => {
+                    self.current_self_ty = saved_self;
+                    self.current_type_subst = saved_subst;
+                    return Err(Diagnostic::error(
+                        format!(
+                            "trait '{}' cannot be used as 'dyn {}': method '{}' must take '&self' or '&mut self'",
+                            trait_name, trait_name, m.name
+                        ),
+                        m.span,
+                    ));
+                }
+            };
+            if m.params.iter().any(|p| Self::type_expr_uses_self(&p.ty))
+                || m.return_type
+                    .as_ref()
+                    .map(Self::type_expr_uses_self)
+                    .unwrap_or(false)
+            {
+                self.current_self_ty = saved_self;
+                self.current_type_subst = saved_subst;
+                return Err(Diagnostic::error(
+                    format!(
+                        "trait '{}' cannot be used as 'dyn {}': method '{}' references 'Self'",
+                        trait_name, trait_name, m.name
+                    ),
+                    m.span,
+                ));
+            }
+            let mut params = Vec::new();
+            for p in &m.params {
+                params.push(self.resolve_type(&p.ty)?);
+            }
+            let return_type = match &m.return_type {
+                Some(rt) => self.resolve_type(rt)?,
+                None => Type::Unit,
+            };
+            methods.push(DynTraitMethod {
+                name: m.name.clone(),
+                receiver_mut,
+                params,
+                return_type,
+            });
+        }
+        self.current_self_ty = saved_self;
+        self.current_type_subst = saved_subst;
+        self.dyn_traits.insert(trait_name.to_string(), methods);
+        Ok(())
+    }
+
+    fn ensure_trait_methods_compiled(
+        &mut self,
+        trait_name: &str,
+        concrete: &Type,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        let type_key = base_type_name(concrete);
+        let raw_name = type_key.split("__").next().unwrap_or(&type_key).to_string();
+        let method_names: Vec<String> = self
+            .traits
+            .get(trait_name)
+            .map(|td| td.methods.iter().map(|m| m.name.clone()).collect())
+            .unwrap_or_default();
+        for mname in method_names {
+            let c_name = method_c_name(&type_key, &mname);
+            if self.mono_fn_set.contains(&c_name) {
+                continue;
+            }
+            let tpl = self
+                .method_templates
+                .iter()
+                .find(|t| {
+                    (t.target_name == type_key || t.target_name == raw_name)
+                        && t.fn_def.name == mname
+                        && t.fn_def.receiver.is_some()
+                })
+                .cloned()
+                .ok_or_else(|| {
+                    Diagnostic::error(
+                        format!(
+                            "type '{}' is missing method '{}' for trait '{}'",
+                            concrete, mname, trait_name
+                        ),
+                        span,
+                    )
+                })?;
+            let mut subst = BTreeMap::new();
+            if !tpl.impl_generics.is_empty() {
+                if let Some(gs) = self.generic_structs.get(&raw_name) {
+                    if let Some(sinfo) = self.structs.get(&type_key) {
+                        for (fdef, (_, concrete_fty)) in gs.fields.iter().zip(sinfo.fields.iter()) {
+                            unify_type_expr(&fdef.ty, concrete_fty, &mut subst);
+                        }
+                    }
+                }
+            }
+            self.check_fn(&tpl.fn_def, Some(concrete.clone()), subst, c_name)?;
+        }
+        Ok(())
+    }
+
+    fn check_dyn_method_call(
+        &mut self,
+        recv_ty: &Type,
+        trait_name: &str,
+        method: &str,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<Type, Diagnostic> {
+        self.ensure_dyn_trait_resolved(trait_name, span)?;
+        let recv_is_mut = matches!(recv_ty, Type::Ref { is_mut: true, .. });
+        let dyn_method = self
+            .dyn_traits
+            .get(trait_name)
+            .and_then(|ms| ms.iter().find(|m| m.name == method))
+            .cloned()
+            .ok_or_else(|| {
+                Diagnostic::error(
+                    format!("trait '{}' has no method '{}'", trait_name, method),
+                    span,
+                )
+            })?;
+
+        if dyn_method.receiver_mut && !recv_is_mut {
+            return Err(Diagnostic::error(
+                format!(
+                    "cannot call '&mut self' method '{}' on immutable '&dyn {}'",
+                    method, trait_name
+                ),
+                span,
+            ));
+        }
+        if args.len() != dyn_method.params.len() {
+            return Err(Diagnostic::error(
+                format!(
+                    "method '{}' on 'dyn {}' expects {} argument(s), got {}",
+                    method,
+                    trait_name,
+                    dyn_method.params.len(),
+                    args.len()
+                ),
+                span,
+            ));
+        }
+        for (arg, pty) in args.iter().zip(dyn_method.params.iter()) {
+            let aty = self.check_expr(arg, Some(pty))?;
+            self.expect_or_coerce(pty, &aty, arg.span)?;
+        }
+        self.call_targets.insert(
+            (span.start, span.end),
+            CallTarget::DynMethod {
+                trait_name: trait_name.to_string(),
+                method: method.to_string(),
+            },
+        );
+        Ok(dyn_method.return_type)
+    }
+
+    fn expect_or_coerce(
+        &mut self,
+        expected: &Type,
+        actual: &Type,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        if expected == actual || *actual == Type::Never {
+            return Ok(());
+        }
+        if let Type::Ref {
+            is_mut: exp_mut,
+            inner: exp_inner,
+        } = expected
+        {
+            if let Type::DynTrait(trait_name) = exp_inner.as_ref() {
+                if let Type::Ref {
+                    is_mut: act_mut,
+                    inner: act_inner,
+                } = actual
+                {
+                    if *exp_mut && !*act_mut {
+                        return Err(Diagnostic::error(
+                            format!(
+                                "cannot coerce immutable reference '{}' to '&mut dyn {}'",
+                                actual, trait_name
+                            ),
+                            span,
+                        ));
+                    }
+                    if let Type::DynTrait(act_trait) = act_inner.as_ref() {
+                        if act_trait == trait_name {
+                            return Ok(());
+                        }
+                    } else {
+                        let concrete = act_inner.as_ref();
+                        let type_key = base_type_name(concrete);
+                        let raw_name = type_key.split("__").next().unwrap_or(&type_key).to_string();
+                        if !self.trait_impls.contains(&(trait_name.clone(), type_key.clone()))
+                            && !self.trait_impls.contains(&(trait_name.clone(), raw_name))
+                        {
+                            return Err(Diagnostic::error(
+                                format!(
+                                    "type '{}' does not implement trait '{}'",
+                                    concrete, trait_name
+                                ),
+                                span,
+                            ));
+                        }
+                        self.ensure_dyn_trait_resolved(trait_name, span)?;
+                        self.ensure_trait_methods_compiled(trait_name, concrete, span)?;
+                        self.dyn_vtable_impls
+                            .insert((trait_name.clone(), type_key.clone()), concrete.clone());
+                        self.dyn_coercions
+                            .insert((span.start, span.end), (trait_name.clone(), type_key));
+                        return Ok(());
+                    }
+                }
+            }
+        }
+        self.expect_type(expected, actual, span)
     }
 
     fn expect_type(&self, expected: &Type, actual: &Type, span: Span) -> Result<(), Diagnostic> {
@@ -3404,6 +4200,19 @@ impl Checker {
         }
     }
 
+    fn check_hashmap_lookup_key(&mut self, key_ty: &Type, arg: &Expr) -> Result<(), Diagnostic> {
+        if *key_ty == Type::OwnedString {
+            return self.check_str_like_arg(arg);
+        }
+        let actual = if matches!(arg.kind, ExprKind::Int(_)) {
+            self.check_expr(arg, Some(key_ty))?
+        } else {
+            self.check_expr_borrow_read(arg)?
+        };
+        let base = peel_ref(&actual);
+        self.expect_type(key_ty, base, arg.span)
+    }
+
     fn check_std_call(
         &mut self,
         mod_name: &str,
@@ -3504,6 +4313,228 @@ impl Checker {
         );
         Ok(ret)
     }
+
+    fn record_capture_if_outer(
+        &mut self,
+        name: &str,
+        ty: &Type,
+        var_depth: usize,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        if let Some((boundary, caps)) = self.closure_captures.last_mut() {
+            if var_depth < *boundary {
+                if !ty.is_copy() {
+                    return Err(Diagnostic::error(
+                        format!(
+                            "closure cannot capture non-Copy variable '{}' by value",
+                            name
+                        ),
+                        span,
+                    )
+                    .with_hint("only Copy values (numbers, bool, str, &T) can be captured in closures"));
+                }
+                caps.insert(name.to_string(), ty.clone());
+            }
+        }
+        Ok(())
+    }
+
+    fn expr_has_captures(&self, expr: &Expr) -> bool {
+        match &expr.kind {
+            ExprKind::Closure { .. } => {
+                if let Some(cname) = self.closure_ids.get(&(expr.span.start, expr.span.end)) {
+                    self.closures
+                        .iter()
+                        .find(|c| &c.c_name == cname)
+                        .map_or(false, |c| !c.captures.is_empty())
+                } else {
+                    false
+                }
+            }
+            ExprKind::Var(name) => self.lookup_var(name).map_or(false, |v| v.has_captures),
+            _ => false,
+        }
+    }
+
+    fn check_fn_arg_with_params(
+        &mut self,
+        arg: &Expr,
+        param_types: &[Type],
+        expected_ret: Option<&Type>,
+    ) -> Result<Type, Diagnostic> {
+        if let ExprKind::Closure { params, ret, body } = &arg.kind {
+            let fty = self.check_closure(
+                params,
+                ret.as_ref(),
+                body,
+                None,
+                Some((param_types, expected_ret)),
+                arg.span,
+            )?;
+            self.register_generic_type(&fty);
+            self.record_expr_type(arg.span, fty.clone());
+            return Ok(fty);
+        }
+        let expected_fn = expected_ret.map(|r| Type::Fn {
+            params: param_types.to_vec(),
+            ret: Box::new(r.clone()),
+        });
+        let actual = self.check_expr(arg, expected_fn.as_ref())?;
+        match &actual {
+            Type::Fn { params, ret } => {
+                if params.len() != param_types.len() {
+                    return Err(Diagnostic::error(
+                        format!(
+                            "expected function taking {} parameter(s), found {}",
+                            param_types.len(),
+                            params.len()
+                        ),
+                        arg.span,
+                    ));
+                }
+                for (ep, ap) in param_types.iter().zip(params.iter()) {
+                    self.expect_type(ep, ap, arg.span)?;
+                }
+                if let Some(er) = expected_ret {
+                    self.expect_type(er, ret, arg.span)?;
+                }
+                Ok(actual)
+            }
+            other => Err(Diagnostic::error(
+                format!("expected a function or closure, found '{}'", other),
+                arg.span,
+            )),
+        }
+    }
+
+    fn check_closure(
+        &mut self,
+        params: &[(String, Option<TypeExpr>)],
+        ret_ann: Option<&TypeExpr>,
+        body: &Expr,
+        expected: Option<&Type>,
+        param_hint: Option<(&[Type], Option<&Type>)>,
+        span: Span,
+    ) -> Result<Type, Diagnostic> {
+        let (hint_params, hint_ret): (Option<&[Type]>, Option<Type>) =
+            if let Some((hp, hr)) = param_hint {
+                (Some(hp), hr.cloned())
+            } else if let Some(Type::Fn {
+                params: ep,
+                ret: er,
+            }) = expected
+            {
+                (Some(ep.as_slice()), Some((**er).clone()))
+            } else {
+                (None, None)
+            };
+
+        if let Some(hp) = hint_params {
+            if hp.len() != params.len() {
+                return Err(Diagnostic::error(
+                    format!(
+                        "closure has {} parameter(s), expected {}",
+                        params.len(),
+                        hp.len()
+                    ),
+                    span,
+                ));
+            }
+        }
+
+        let mut resolved_params = Vec::new();
+        for (i, (pname, pte)) in params.iter().enumerate() {
+            let pty = match pte {
+                Some(te) => self.resolve_type(te)?,
+                None => hint_params
+                    .and_then(|hp| hp.get(i).cloned())
+                    .ok_or_else(|| {
+                        Diagnostic::error(
+                            format!(
+                                "cannot infer type for closure parameter '{}'; annotate as '{}: Type'",
+                                pname, pname
+                            ),
+                            span,
+                        )
+                    })?,
+            };
+            self.register_generic_type(&pty);
+            resolved_params.push((pname.clone(), pty));
+        }
+
+        let expected_ret = match ret_ann {
+            Some(te) => Some(self.resolve_type(te)?),
+            None => hint_ret,
+        };
+
+        let boundary = self.scopes.len();
+        self.closure_captures.push((boundary, BTreeMap::new()));
+        self.push_scope();
+        for (pname, pty) in &resolved_params {
+            self.insert_var(
+                pname.clone(),
+                VarInfo {
+                    ty: pty.clone(),
+                    is_mut: false,
+                    state: OwnershipState::Owned,
+                    shared_borrows: 0,
+                    mut_borrowed: false,
+                    borrows_from: None,
+                    has_captures: false,
+                },
+            );
+        }
+
+        let saved_expr_types = std::mem::take(&mut self.expr_types);
+        let saved_let_types = std::mem::take(&mut self.let_types);
+        let saved_call_targets = std::mem::take(&mut self.call_targets);
+        let saved_struct_inits = std::mem::take(&mut self.struct_init_names);
+        let saved_enum_variants = std::mem::take(&mut self.enum_variant_types);
+        let saved_closure_ids = std::mem::take(&mut self.closure_ids);
+        let saved_fn_value_refs = std::mem::take(&mut self.fn_value_refs);
+        let saved_dyn_coercions = std::mem::take(&mut self.dyn_coercions);
+
+        let body_ty = self.check_expr(body, expected_ret.as_ref())?;
+        let final_ret = if let Some(exp_r) = expected_ret {
+            self.expect_or_coerce(&exp_r, &body_ty, body.span)?;
+            exp_r
+        } else {
+            body_ty
+        };
+
+        let clos_info = FnTypeInfo {
+            expr_types: std::mem::replace(&mut self.expr_types, saved_expr_types),
+            let_types: std::mem::replace(&mut self.let_types, saved_let_types),
+            call_targets: std::mem::replace(&mut self.call_targets, saved_call_targets),
+            struct_init_names: std::mem::replace(&mut self.struct_init_names, saved_struct_inits),
+            enum_variant_types: std::mem::replace(&mut self.enum_variant_types, saved_enum_variants),
+            closure_ids: std::mem::replace(&mut self.closure_ids, saved_closure_ids),
+            fn_value_refs: std::mem::replace(&mut self.fn_value_refs, saved_fn_value_refs),
+            dyn_coercions: std::mem::replace(&mut self.dyn_coercions, saved_dyn_coercions),
+        };
+
+        self.pop_scope();
+        let (_, caps_map) = self.closure_captures.pop().unwrap();
+
+        let cname = format!("_kr_clos_{}", self.closures.len() + 1);
+        let captures: Vec<(String, Type)> = caps_map.into_iter().collect();
+        self.closures.push(ClosureDef {
+            c_name: cname.clone(),
+            params: resolved_params.clone(),
+            return_type: final_ret.clone(),
+            captures,
+            body: body.clone(),
+            info: clos_info,
+        });
+        self.closure_ids.insert((span.start, span.end), cname);
+
+        let fn_ty = Type::Fn {
+            params: resolved_params.into_iter().map(|(_, t)| t).collect(),
+            ret: Box::new(final_ret),
+        };
+        self.register_generic_type(&fn_ty);
+        Ok(fn_ty)
+    }
 }
 
 fn peel_ref(ty: &Type) -> &Type {
@@ -3571,6 +4602,10 @@ fn unify_type_expr(te: &TypeExpr, concrete: &Type, map: &mut BTreeMap<String, Ty
         (TypeExprKind::Named(name, args), Type::Box(inner)) if name == "Box" && args.len() == 1 => {
             unify_type_expr(&args[0], inner, map);
         }
+        (TypeExprKind::Named(name, args), Type::HashMap(k, v)) if name == "HashMap" && args.len() == 2 => {
+            unify_type_expr(&args[0], k, map);
+            unify_type_expr(&args[1], v, map);
+        }
         (TypeExprKind::Named(name, args), Type::Result(ok, err)) if name == "Result" && args.len() == 2 => {
             unify_type_expr(&args[0], ok, map);
             unify_type_expr(&args[1], err, map);
@@ -3584,6 +4619,18 @@ fn unify_type_expr(te: &TypeExpr, concrete: &Type, map: &mut BTreeMap<String, Ty
         (TypeExprKind::Slice(te_in), Type::Slice(c_in)) => {
             unify_type_expr(te_in, c_in, map);
         }
+        (
+            TypeExprKind::Fn { params: tp, ret: tr },
+            Type::Fn {
+                params: cp,
+                ret: cr,
+            },
+        ) if tp.len() == cp.len() => {
+            for (t, c) in tp.iter().zip(cp.iter()) {
+                unify_type_expr(t, c, map);
+            }
+            unify_type_expr(tr, cr, map);
+        }
         _ => {}
     }
 }
@@ -3593,6 +4640,10 @@ fn is_builtin_fn(name: &str) -> bool {
         name,
         "println" | "print" | "assert" | "Some" | "None" | "Ok" | "Err"
     )
+}
+
+fn is_hashable_key(ty: &Type) -> bool {
+    ty.is_integer() || matches!(ty, Type::Bool | Type::Str | Type::OwnedString)
 }
 
 fn is_printable(ty: &Type) -> bool {

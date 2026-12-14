@@ -24,10 +24,16 @@ pub enum Type {
     Slice(Box<Type>),
     Vec(Box<Type>),
     Box(Box<Type>),
+    HashMap(Box<Type>, Box<Type>),
+    DynTrait(String),
     Struct(String),
     Enum(String),
     Option(Box<Type>),
     Result(Box<Type>, Box<Type>),
+    Fn {
+        params: Vec<Type>,
+        ret: Box<Type>,
+    },
     /// Used internally inside generic templates before monomorphization
     TypeParam(String),
     /// Used internally for unreachable / diverging expressions (`return`, `break`, `continue`)
@@ -54,11 +60,14 @@ impl Type {
             | Type::Str
             | Type::RawPtr { .. }
             | Type::Slice(_)
+            | Type::Fn { .. }
             | Type::Never => true,
             Type::Ref { is_mut, .. } => !is_mut,
             Type::OwnedString
             | Type::Vec(_)
             | Type::Box(_)
+            | Type::HashMap(_, _)
+            | Type::DynTrait(_)
             | Type::Struct(_)
             | Type::Enum(_)
             | Type::TypeParam(_) => false,
@@ -104,7 +113,7 @@ impl Type {
         enums: &BTreeMap<String, EnumInfo>,
     ) -> bool {
         match self {
-            Type::OwnedString | Type::Vec(_) | Type::Box(_) => true,
+            Type::OwnedString | Type::Vec(_) | Type::Box(_) | Type::HashMap(_, _) => true,
             Type::Struct(name) => structs
                 .get(name)
                 .map(|s| s.fields.iter().any(|(_, ty)| ty.needs_drop(structs, enums)))
@@ -160,10 +169,24 @@ impl Type {
             Type::Slice(inner) => format!("Slice_{}", inner.mangle_c_ident()),
             Type::Vec(inner) => format!("Vec_{}", inner.mangle_c_ident()),
             Type::Box(inner) => format!("Box_{}", inner.mangle_c_ident()),
+            Type::HashMap(k, v) => format!("HashMap_{}_{}", k.mangle_c_ident(), v.mangle_c_ident()),
+            Type::DynTrait(t) => format!("Dyn_{}", sanitize_c_ident(t)),
             Type::Struct(n) | Type::Enum(n) => sanitize_c_ident(n),
             Type::Option(inner) => format!("Option_{}", inner.mangle_c_ident()),
             Type::Result(ok, err) => {
                 format!("Result_{}_{}", ok.mangle_c_ident(), err.mangle_c_ident())
+            }
+            Type::Fn { params, ret } => {
+                let pstr = if params.is_empty() {
+                    "void".to_string()
+                } else {
+                    params
+                        .iter()
+                        .map(|p| p.mangle_c_ident())
+                        .collect::<Vec<_>>()
+                        .join("_")
+                };
+                format!("Fn_{}_to_{}", pstr, ret.mangle_c_ident())
             }
             Type::TypeParam(p) => format!("T_{}", p),
             Type::Never => "never".to_string(),
@@ -184,10 +207,15 @@ impl Type {
             Type::Slice(inner) => Type::Slice(Box::new(inner.substitute(map))),
             Type::Vec(inner) => Type::Vec(Box::new(inner.substitute(map))),
             Type::Box(inner) => Type::Box(Box::new(inner.substitute(map))),
+            Type::HashMap(k, v) => Type::HashMap(Box::new(k.substitute(map)), Box::new(v.substitute(map))),
             Type::Option(inner) => Type::Option(Box::new(inner.substitute(map))),
             Type::Result(ok, err) => {
                 Type::Result(Box::new(ok.substitute(map)), Box::new(err.substitute(map)))
             }
+            Type::Fn { params, ret } => Type::Fn {
+                params: params.iter().map(|p| p.substitute(map)).collect(),
+                ret: Box::new(ret.substitute(map)),
+            },
             _ => self.clone(),
         }
     }
@@ -235,9 +263,23 @@ impl fmt::Display for Type {
             Type::Slice(inner) => write!(f, "&[{}]", inner),
             Type::Vec(inner) => write!(f, "Vec[{}]", inner),
             Type::Box(inner) => write!(f, "Box[{}]", inner),
+            Type::HashMap(k, v) => write!(f, "HashMap[{}, {}]", k, v),
+            Type::DynTrait(t) => write!(f, "dyn {}", t),
             Type::Struct(name) | Type::Enum(name) => write!(f, "{}", name),
             Type::Option(inner) => write!(f, "Option[{}]", inner),
             Type::Result(ok, err) => write!(f, "Result[{}, {}]", ok, err),
+            Type::Fn { params, ret } => {
+                let pstr = params
+                    .iter()
+                    .map(|p| p.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                if **ret == Type::Unit {
+                    write!(f, "fn({})", pstr)
+                } else {
+                    write!(f, "fn({}) -> {}", pstr, ret)
+                }
+            }
             Type::TypeParam(name) => write!(f, "{}", name),
             Type::Never => write!(f, "!"),
         }

@@ -4,6 +4,7 @@
   "scopeName": "source.krypt",
   "patterns": [
     { "include": "#comments" },
+    { "include": "#decorators" },
     { "include": "#strings" },
     { "include": "#declarations" },
     { "include": "#keywords" },
@@ -19,6 +20,14 @@
         {
           "name": "comment.line.number-sign.krypt",
           "match": "#.*$"
+        }
+      ]
+    },
+    "decorators": {
+      "patterns": [
+        {
+          "name": "entity.name.tag.decorator.krypt",
+          "match": "@[A-Za-z_][A-Za-z0-9_]*"
         }
       ]
     },
@@ -67,7 +76,7 @@
         },
         {
           "name": "keyword.other.krypt",
-          "match": "\\b(def|let|mut|struct|enum|trait|impl|unsafe|extern|import|as)\\b"
+          "match": "\\b(def|fn|let|mut|struct|enum|trait|impl|dyn|unsafe|extern|import|as)\\b"
         },
         {
           "name": "keyword.operator.logical.krypt",
@@ -91,7 +100,7 @@
         },
         {
           "name": "support.type.builtin.krypt",
-          "match": "\\b(String|Option|Result|Vec|Box)\\b"
+          "match": "\\b(String|Option|Result|Vec|Box|HashMap)\\b"
         },
         {
           "name": "constant.language.enum.krypt",
