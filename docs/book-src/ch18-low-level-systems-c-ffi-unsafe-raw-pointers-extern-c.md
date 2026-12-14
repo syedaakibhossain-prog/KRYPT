@@ -1,6 +1,11 @@
 # 18. Low-Level Systems & C FFI (`unsafe`, Raw Pointers, `extern "C"`)
 
-Krypt isolates low-level memory operations inside `unsafe:` blocks (or `unsafe def` functions):
+Krypt gives you full C-level control when writing allocators, OS bindings, or hardware drivers, while keeping unsafe operations explicitly isolated inside **`unsafe:`** blocks (or `unsafe def` functions).
+
+### Safe vs Unsafe Operations
+
+- **Safe**: Creating raw pointers (`&x as *T`, `&mut x as *mut T`) and calling `.is_null()`.
+- **Requires `unsafe:`**: Dereferencing `*ptr`, writing `*ptr = value`, pointer arithmetic `ptr.offset(n)`, calling `extern "C"` functions, and calling `unsafe def` functions.
 
 ```krypt
 extern "C":
@@ -11,12 +16,23 @@ extern "C":
 def main():
     let mut n: i32 = -42
     let p: *mut i32 = &mut n as *mut i32
+
     unsafe:
         *p = abs(*p)
-        let buf = malloc(16 as usize)
-        free(buf)
+        println("abs = {}", *p)
+
+        let buf: *mut u8 = malloc(16 as usize)
+        if not buf.is_null():
+            *buf = 65 as u8
+            let next_byte: *mut u8 = buf.offset(1)
+            *next_byte = 0 as u8
+            free(buf)
 ```
 
-Rules enforced by `kryptc`:
-- Creating raw pointers (`&x as *T`) and calling `.is_null()` are safe.
-- Dereferencing `*ptr`, writing `*ptr = val`, `.offset(n)`, and calling `extern "C"` or `unsafe def` functions require an `unsafe:` block.
+### Writing Safe Abstractions Over `unsafe`
+
+A best practice in systems programming is wrapping `unsafe` blocks inside small helper functions with checked preconditions, so callers remain 100% safe.
+
+### Linking External C Libraries in `krypt.toml`
+
+If you declare functions from `libm`, `sqlite3`, `SDL2`, or your own `.c`/`.a` library in `extern "C":`, configure `[build]` in `krypt.toml` (`libs = ["m"]`, `cc_flags = ["-O2"]`) and `kryptc build` / `kryptc run` passes `-lm` to `gcc` automatically.

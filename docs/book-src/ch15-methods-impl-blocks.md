@@ -1,27 +1,37 @@
 # 15. Methods & `impl` Blocks
 
-Attach associated functions and instance methods to any `struct`, `enum`, or primitive type using `impl`:
+Use `impl TypeName:` to attach **associated functions** (constructors/factories) and **methods** to any `struct`, `enum`, or primitive type.
+
+### The Four Method Forms
 
 ```krypt
-struct Counter:
-    value: i64
+struct BankAccount:
+    owner: str
+    balance: i64
 
-impl Counter:
-    # Associated function (no self)
-    def new(start: i64) -> Counter:
-        return Counter(value: start)
+impl BankAccount:
+    # 1. Associated function (called as BankAccount.open(...))
+    def open(owner: str, deposit: i64) -> BankAccount:
+        return BankAccount(owner: owner, balance: deposit)
 
-    # Shared borrow receiver
-    def get(&self) -> i64:
-        return self.value
+    # 2. Shared borrow receiver (read-only)
+    def balance(&self) -> i64:
+        return self.balance
 
-    # Mutable borrow receiver
-    def add(&mut self, delta: i64):
-        self.value += delta
+    # 3. Mutable borrow receiver (mutates in place)
+    def deposit(&mut self, amount: i64):
+        self.balance += amount
 
-    # By-value receiver (moves ownership if non-Copy)
-    def into_value(self) -> i64:
-        return self.value
+    # 4. By-value receiver (consumes / moves self if non-Copy)
+    def close(self) -> i64:
+        return self.balance
+
+def main():
+    let mut acct = BankAccount.open("Aakib", 500)
+    acct.deposit(250)
+    println("balance = {}", acct.balance())
+    let final_cash = acct.close()
+    println("closed with {}", final_cash)
 ```
 
-Inside `impl` and `trait`, `Self` refers to the implementing type.
+Inside `impl` and `trait`, the keyword `Self` refers to the implementing type (for example `def clone(&self) -> Self`).

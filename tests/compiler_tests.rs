@@ -1051,6 +1051,327 @@ def main():
     );
 }
 
+fn try_compile_and_run(test_name: &str, src: &str) -> Option<std::process::Output> {
+    let c_code = compile_to_c(src).unwrap_or_else(|e| panic!("{}: compile failed: {}", test_name, e));
+    let gcc_ok = std::process::Command::new("gcc")
+        .arg("--version")
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if !gcc_ok {
+        return None;
+    }
+    let id = format!("{}_{}", std::process::id(), test_name);
+    let c_path = std::env::temp_dir().join(format!("krypt_test_{}.c", id));
+    let exe_suffix = if cfg!(windows) { ".exe" } else { "" };
+    let exe_path = std::env::temp_dir().join(format!("krypt_test_{}{}", id, exe_suffix));
+    std::fs::write(&c_path, &c_code).expect("write temp c");
+    let cc = std::process::Command::new("gcc")
+        .arg("-std=c99")
+        .arg("-O2")
+        .arg("-Wall")
+        .arg("-Werror=implicit-function-declaration")
+        .arg(&c_path)
+        .arg("-o")
+        .arg(&exe_path)
+        .arg("-lm")
+        .output()
+        .expect("run gcc");
+    let _ = std::fs::remove_file(&c_path);
+    assert!(
+        cc.status.success(),
+        "{}: gcc failed:\n{}\n--- C ---\n{}",
+        test_name,
+        String::from_utf8_lossy(&cc.stderr),
+        c_code
+    );
+    let out = std::process::Command::new(&exe_path)
+        .output()
+        .expect("run compiled test binary");
+    let _ = std::fs::remove_file(&exe_path);
+    Some(out)
+}
+
+#[test]
+fn executes_slice_coercion_and_recursive_box_enum() {
+    let src = r#"
+enum List:
+    Nil
+    Cons(i64, Box[List])
+
+def sum_slice(xs: &[i64]) -> i64:
+    let mut total = 0
+    for i in 0..xs.len():
+        total += xs[i]
+    return total
+
+def sum_list(node: &List) -> i64:
+    match node:
+        case Nil:
+            return 0
+        case Cons(head, tail):
+            return head + sum_list(&*tail)
+
+def main():
+    let mut v: Vec[i64] = Vec.new()
+    v.push(10)
+    v.push(20)
+    v.push(30)
+    let list = Cons(1, Box.new(Cons(2, Box.new(Cons(3, Box.new(Nil))))))
+    println("slice={} list={}", sum_slice(&v), sum_list(&list))
+"#;
+    if let Some(out) = try_compile_and_run("slice_box", src) {
+        assert!(out.status.success());
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "slice=60 list=6");
+    }
+}
+
+#[test]
+fn executes_c99_keywords_shadowing_and_multiline_chaining() {
+    let src = r#"
+def double(int: i64, register: i64) -> i64:
+    return int * 2 + register
+
+def main():
+    let x = double(5, 3)
+    let x = String.from("shadow")
+    let mut nums: Vec[i64] = Vec.new()
+    nums.push(1)
+    nums.push(2)
+    nums.push(3)
+    nums.push(4)
+    let evens_doubled = nums
+        .filter(|n| n % 2 == 0)
+        .map(|n| double(n, 0))
+    println("{} {} {}", x, evens_doubled[0], evens_doubled[1])
+"#;
+    if let Some(out) = try_compile_and_run("kw_shadow_chain", src) {
+        assert!(out.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).trim(),
+            "shadow 4 8"
+        );
+    }
+}
+
+#[test]
+fn executes_str_string_equality_self_reassign_and_drops() {
+    let src = r#"
+def make_tag(flag: bool) -> str:
+    if flag:
+        return "yes"
+    return "no"
+
+def main():
+    let a = make_tag(true)
+    let b = make_tag(true)
+    let c = make_tag(false)
+    assert(a == b, "runtime str equality")
+    assert(a != c, "runtime str inequality")
+
+    let mut s = String.from("alpha")
+    let s2 = String.from("alpha")
+    assert(s == s2, "String == String")
+    s = s.clone()
+    assert(s.as_str() == "alpha", "String == str after self-clone reassign")
+
+    let mut total = 0
+    for i in 0..5:
+        let tmp = String.from("loop")
+        if i == 2:
+            continue
+        if i == 4:
+            break
+        total += tmp.len()
+    println("ok {} {}", s, total)
+"#;
+    if let Some(out) = try_compile_and_run("eq_reassign_loop", src) {
+        assert!(out.status.success());
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "ok alpha 12");
+    }
+}
+
+#[test]
+fn executes_match_by_ref_and_result_main_exit_code() {
+    let ok_src = r#"
+def main() -> Result[(), str]:
+    let opt = Some(42)
+    let r = &opt
+    match r:
+        case Some(v):
+            println("got {}", v)
+        case None:
+            return Err("none")
+    return Ok(())
+"#;
+    if let Some(out) = try_compile_and_run("result_main_ok", ok_src) {
+        assert!(out.status.success());
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "got 42");
+    }
+
+    let err_src = r#"
+def main() -> Result[(), str]:
+    return Err("boom")
+"#;
+    if let Some(out) = try_compile_and_run("result_main_err", err_src) {
+        assert!(!out.status.success());
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("Error: boom"), "unexpected stderr: {}", stderr);
+    }
+}
+
+#[test]
+fn rejects_loop_move_mutation_and_match_soundness_bugs() {
+    // 1. Moving outer non-Copy variable inside loop
+    let loop_move = r#"
+def take(s: String):
+    println("{}", s)
+
+def main():
+    let s = String.from("hi")
+    for i in 0..3:
+        take(s)
+"#;
+    assert!(check_source(loop_move).is_err());
+
+    // 2. Mutating Vec while iterating over it
+    let for_mut = r#"
+def main():
+    let mut v: Vec[i64] = Vec.new()
+    v.push(1)
+    for x in v:
+        v.push(x)
+"#;
+    assert!(check_source(for_mut).is_err());
+
+    // 3. Index assignment through immutable binding
+    let immut_idx = r#"
+def main():
+    let v: Vec[i64] = Vec.new()
+    v[0] = 42
+"#;
+    assert!(check_source(immut_idx).is_err());
+
+    // 4. Non-exhaustive match claiming return coverage
+    let non_exh_ret = r#"
+enum Color:
+    Red
+    Blue
+
+def to_num(c: Color) -> i64:
+    match c:
+        case Red:
+            return 1
+"#;
+    assert!(check_source(non_exh_ret).is_err());
+
+    // 5. Moving non-Copy pattern binding out of borrowed match
+    let match_move = r#"
+enum Msg:
+    Text(String)
+
+def main():
+    let m = Text(String.from("hello"))
+    match m:
+        case Text(s):
+            let moved: String = s
+            println("{}", moved)
+"#;
+    assert!(check_source(match_move).is_err());
+
+    // 6. Struct equality must be rejected
+    let struct_eq = r#"
+struct P:
+    x: i64
+
+def main():
+    let a = P(x: 1)
+    let b = P(x: 1)
+    let eq = a == b
+"#;
+    assert!(check_source(struct_eq).is_err());
+}
+
+#[test]
+fn rejects_closure_escape_try_scope_and_nonliteral_format() {
+    // 1. `?` inside closure must not inherit outer Result return type
+    let try_in_closure = r#"
+def parse(flag: bool) -> Result[i64, str]:
+    if flag:
+        return Ok(1)
+    return Err("bad")
+
+def main() -> Result[(), str]:
+    let f = |x: bool| -> i64: parse(x)?
+    let _ = f(true)
+    return Ok(())
+"#;
+    assert!(check_source(try_in_closure).is_err());
+
+    // 2. Returning capturing closure inside a struct
+    let escape_in_struct = r#"
+struct Wrapper:
+    f: fn(i64) -> i64
+
+def make(k: i64) -> Wrapper:
+    return Wrapper(f: |x| x + k)
+
+def main():
+    return
+"#;
+    assert!(check_source(escape_in_struct).is_err());
+
+    // 3. Non-literal format string
+    let nonlit_fmt = r#"
+def main():
+    let fmt = "hi {}"
+    println(fmt, 1)
+"#;
+    assert!(check_source(nonlit_fmt).is_err());
+
+    // 4. Duplicate param name
+    let dup_param = r#"
+def f(x: i64, x: i64) -> i64:
+    return x
+
+def main():
+    return
+"#;
+    assert!(check_source(dup_param).is_err());
+}
+
+#[test]
+fn compiles_multi_module_with_colliding_names_and_handles_manifest_quotes() {
+    // Single-quote char must not panic unquote()
+    let parsed = parse_manifest("[package]\nname = \"\nversion = \"0.1.0\"").unwrap();
+    assert_eq!(parsed.name, "\"");
+    assert_eq!(parsed.version, "0.1.0");
+
+    let dir = std::env::temp_dir().join(format!("krypt_mod_collision_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(
+        dir.join("src/a.kr"),
+        "def helper() -> i64:\n    return 10\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/b.kr"),
+        "def helper() -> i64:\n    return 32\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.kr"),
+        "import a\nimport b\ndef main():\n    println(\"{}\", a.helper() + b.helper())\n",
+    )
+    .unwrap();
+
+    let (_loaded, c) = kryptc::compile_file_to_c(&dir.join("src/main.kr"))
+        .expect("multi-module colliding function names should compile cleanly");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(c.contains("krypt_main"));
+}
+
 
 
 

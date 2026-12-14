@@ -951,7 +951,10 @@ impl<'a> Parser<'a> {
                 self.advance();
                 if let TokenKind::Int(v) = self.current().kind {
                     self.advance();
-                    Ok(Pattern::Int(-v))
+                    let neg = v.checked_neg().ok_or_else(|| {
+                        Diagnostic::error("integer literal out of 64-bit signed range", tok.span)
+                    })?;
+                    Ok(Pattern::Int(neg))
                 } else {
                     Err(Diagnostic::error(
                         "expected integer after '-' in pattern",

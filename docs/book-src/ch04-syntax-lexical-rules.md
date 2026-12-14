@@ -2,41 +2,52 @@
 
 ### Indentation & Blocks
 
-Krypt uses Python-style indentation rather than curly braces `{}`:
+Krypt uses Python-style significant indentation rather than curly braces `{}`:
 
-- Blocks start after a colon `:` and a newline.
-- Use **spaces** (4 spaces per level is recommended). **Tabs are rejected** by the lexer to prevent mixed-indentation bugs.
-- Every dedent must align with an enclosing block's indentation level.
-- Blank lines and `#` comment-only lines are ignored for indentation.
-- Inside parentheses `(...)` and brackets `[...]`, newlines and indentation are ignored so long signatures or calls can span multiple lines cleanly.
+- **Colons start blocks**: Any `def`, `struct`, `enum`, `trait`, `impl`, `if`, `elif`, `else`, `while`, `for`, `match`, `case`, `extern "C"`, or `unsafe` header ends with `:` followed by a newline and an indented body.
+- **Spaces only**: Use spaces consistently (**4 spaces** per level is standard, and enforced by `kryptc fmt`). **Tab characters are rejected** by the lexer to eliminate hidden indentation mismatches.
+- **Matching dedents**: Every dedent must return to an exact enclosing indentation level.
+- **Comments and blank lines**: Ignored by indentation tracking.
+- **Implicit line continuation**: Inside `(...)` and `[...]`, newlines and indentation are ignored so long function signatures, vector literals, or chained calls can span multiple lines cleanly:
+
+```krypt
+def create_point(
+    x: f64,
+    y: f64,
+) -> Point:
+    return Point(
+        x: x,
+        y: y,
+    )
+```
 
 ### Comments
 
-Single-line comments start with `#`:
+Single-line comments begin with `#` and run until the end of the line:
 
 ```krypt
-# This is a comment
-let x = 42  # Inline comment
+# Top-level comment
+let port = 8080  # Inline comment
 ```
 
-### Literals
+### Literals & String Escapes
 
-| Kind | Examples | Default Type |
-|------|----------|--------------|
-| Decimal integer | `0`, `42`, `1_000_000` | `i64` (or inferred from context) |
-| Hex / Binary integer | `0xFF`, `0b1010_0101` | `i64` (or inferred from context) |
-| Floating-point | `3.14`, `0.5`, `1_000.25` | `f64` (or inferred as `f32`) |
+| Kind | Examples | Default Inferred Type |
+|------|----------|-----------------------|
+| Decimal integer | `0`, `42`, `1_000_000` | `i64` (or adapts to annotated integer type) |
+| Hex / Binary integer | `0xFF`, `0xDEAD_BEEF`, `0b1010_0101` | `i64` (or adapts to annotated integer type) |
+| Floating-point | `3.14`, `0.5`, `1_000.25` | `f64` (or adapts to `f32` when annotated) |
 | Boolean | `true`, `false` | `bool` |
 | String slice | `"hello\nworld"`, `"quote: \""` | `str` |
 | Unit | `()` | `()` |
 
-Supported string escape sequences: `\n`, `\r`, `\t`, `\\`, `\"`, `\0`.
+Supported escape sequences inside `"..."` string literals: `\n` (newline), `\r` (carriage return), `\t` (tab), `\\` (backslash), `\"` (double quote), and `\0` (null byte).
 
 ### Reserved Keywords
 
 ```text
-def     let     mut     struct  enum    trait   impl
-self    match   case    if      elif    else    while
-for     in      break   continue return and     or
-not     true    false   as      unsafe  extern  import
+def     fn      let     mut     struct  enum    trait   impl
+dyn     self    match   case    if      elif    else    while
+for     in      break   continue return and     or      not
+true    false   as      unsafe  extern  import
 ```

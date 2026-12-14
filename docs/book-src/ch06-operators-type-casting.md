@@ -1,36 +1,41 @@
 # 6. Operators & Type Casting
 
-### Precedence (Lowest to Highest)
+### Operator Precedence (Lowest to Highest)
 
-1. Logical OR: `or`
-2. Logical AND: `and`
-3. Comparisons: `==`, `!=`, `<`, `<=`, `>`, `>=`
-4. Addition / Subtraction: `+`, `-`
-5. Multiplication / Division / Remainder: `*`, `/`, `%`
-6. Type Cast: `as`
-7. Unary: `-`, `not`, `&`, `&mut`, `*` (dereference)
-8. Postfix: calls `f(...)`, field access `x.y`, method calls `x.m(...)`
+| Precedence | Operators | Description |
+|------------|-----------|-------------|
+| 1 (lowest) | `or` | Short-circuiting logical OR |
+| 2 | `and` | Short-circuiting logical AND |
+| 3 | `==`, `!=`, `<`, `<=`, `>`, `>=` | Equality & ordering comparisons |
+| 4 | `+`, `-` | Addition, subtraction |
+| 5 | `*`, `/`, `%` | Multiplication, division, remainder |
+| 6 | `as` | Explicit type conversion |
+| 7 | `-x`, `not x`, `&x`, `&mut x`, `*x` | Unary negation, logical NOT, borrow, deref |
+| 8 (highest) | `f(...)`, `a.b`, `a.m(...)`, `arr[i]`, `expr?` | Calls, fields, methods, indexing, `?` |
 
-> **Note:** Krypt uses `and`, `or`, `not` (like Python) instead of `&&`, `||`, `!`.
+> **Python-style logic:** Use `and`, `or`, and `not` instead of `&&`, `||`, and `!`. Logical operators require `bool` operands.
 
-### Explicit Casting (`as`)
+### Explicit Type Casting (`as`)
 
-Krypt performs **no implicit numeric conversions**. Use `as` to convert between numeric types (or `bool` to numeric):
+Krypt **never** silently converts between numeric types (like `i32` -> `i64` or `i64` -> `f64`). Always make conversions explicit with `as`:
 
 ```krypt
+def average(sum: i64, count: i64) -> f64:
+    return (sum as f64) / (count as f64)
+
 def main():
-    let a: i32 = 10
+    let a: i32 = 25
     let b: i64 = a as i64
-    let f: f64 = (b as f64) / 4.0
-    println("f = {}", f)
+    let flag: i64 = true as i64  # bool -> integer (1 or 0)
+    println("avg = {}, flag = {}", average(b, 4), flag)
 ```
 
 ### Compound Assignment
 
-Mutable bindings (and `&mut` dereferences) support `=`, `+=`, `-=`, `*=`, `/=`:
+Mutable variables, struct fields, indexed `Vec` slots, and dereferenced `&mut` / `*mut` pointers support `=`, `+=`, `-=`, `*=`, and `/=`:
 
 ```krypt
-let mut total = 100
-total -= 25
-total *= 2
+let mut score = 10
+score += 5
+score *= 2
 ```

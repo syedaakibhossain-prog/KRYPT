@@ -2,15 +2,35 @@
 
 ### Prerequisites
 
-`kryptc` compiles Krypt programs to C99 and invokes **`gcc`** to produce native executables. Make sure `gcc` is available in your `PATH`:
+`kryptc` compiles Krypt source to ISO C99 and invokes **`gcc`** to build native executables. Make sure `gcc` is installed and available on your `PATH`:
 
-- **Ubuntu / Debian / WSL:** `sudo apt install gcc`
+- **Ubuntu / Debian / WSL:** `sudo apt update && sudo apt install gcc`
 - **macOS:** `xcode-select --install`
-- **Windows:** install MinGW `gcc` (or use WSL)
+- **Windows:** `winget install -e --id BrechtSanders.WinLibs.POSIX.UCRT` or `scoop install gcc` (or run inside WSL)
 
-### Option A: Prebuilt Binary (No Rust Required)
+### Option A: One-Line Installer (Recommended — Only `gcc` Required)
 
-Download the latest release archive from [GitHub Releases (`v0.3.0`)](https://github.com/syedaakibhossain-prog/KRYPT/releases/tag/v0.3.0):
+The installer downloads the latest prebuilt binary from [GitHub Releases](https://github.com/syedaakibhossain-prog/KRYPT/releases), adds it to your `PATH`, and verifies `gcc`:
+
+**Linux / macOS / WSL:**
+```bash
+curl -fsSL https://raw.githubusercontent.com/syedaakibhossain-prog/KRYPT/main/install.sh | sh
+```
+
+**Windows (PowerShell):**
+```powershell
+irm https://raw.githubusercontent.com/syedaakibhossain-prog/KRYPT/main/install.ps1 | iex
+```
+
+Verify your installation:
+```bash
+kryptc --help
+kryptc --version
+```
+
+### Option B: Manual Archive Download (No Rust Required)
+
+Download the prebuilt archive for your platform from [GitHub Releases (`v0.3.6`)](https://github.com/syedaakibhossain-prog/KRYPT/releases/tag/v0.3.6):
 
 | Platform | Archive |
 |----------|---------|
@@ -33,30 +53,41 @@ Expand-Archive .\kryptc-windows-x86_64.zip -DestinationPath "$env:LOCALAPPDATA\k
 kryptc.exe --help
 ```
 
-### Option B: Install from Source with Cargo
+### Option C: Install from Source with Cargo
+
+If you have the Rust toolchain (`cargo` + `rustc`) installed:
 
 ```bash
 # Install directly from GitHub
-cargo install --git https://github.com/syedaakibhossain-prog/KRYPT.git --tag v0.3.0
+cargo install --git https://github.com/syedaakibhossain-prog/KRYPT.git --tag v0.3.6
 
-# Or build from a local clone
-cargo build --release
+# Or clone and install locally
+git clone https://github.com/syedaakibhossain-prog/KRYPT.git
+cd KRYPT
+cargo install --path .
 ```
 
-### CLI Commands
+To upgrade an existing Cargo installation later, re-run the same command with `--force` (or pull and `cargo install --path . --force`).
+
+### CLI Commands Reference
 
 | Command | Description |
 |---------|-------------|
-| `kryptc init [name]` | Scaffolds a new Krypt project (`krypt.toml`, `src/main.kr`, `.gitignore`) |
+| `kryptc init [name]` | Scaffolds a new project (`krypt.toml`, `src/main.kr`, `.gitignore`) |
 | `kryptc check [file.kr]` | Type-checks and borrow-checks `<file.kr>` (or `krypt.toml` entry if omitted) |
-| `kryptc emit-c [file.kr] [-o out.c]` | Prints or writes the generated C99 source code |
+| `kryptc emit-c [file.kr] [-o out.c]` | Prints or writes the generated ISO C99 source code |
 | `kryptc build [file.kr] [-o out]` | Compiles to a native executable via `gcc` (linking `krypt.toml` libs/flags) |
 | `kryptc run [file.kr]` | Compiles to a temporary native binary and runs it immediately |
+| `kryptc test [file.kr]` | Compiles and runs all `@test` functions in the file/project |
+| `kryptc fmt [file.kr] [--check]` | Formats `.kr` files (4-space indent + spacing); `--check` exits `1` if unformatted |
+| `kryptc lsp` | Starts the built-in Language Server Protocol server over `stdin`/`stdout` |
+| `kryptc --version` (`-V`) | Prints the installed `kryptc` version |
 
-During compiler development you can also invoke commands directly through Cargo:
+During compiler development inside the repository, invoke commands through Cargo with `--`:
 
 ```bash
 cargo run -- run examples/v02_showcase.kr
 cargo run -- check examples/ownership.kr
-cargo run -- emit-c examples/shapes.kr -o shapes.c
+cargo run -- test examples/hashmap_and_tests.kr
+cargo run -- fmt --check examples/dyn_traits.kr
 ```

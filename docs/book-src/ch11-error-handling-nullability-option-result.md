@@ -1,38 +1,45 @@
 # 11. Error Handling & Nullability (`Option` & `Result`)
 
-Krypt has **no `null` pointer** and **no exceptions**. Use `Option[T]` for optional values and `Result[T, E]` for recoverable errors.
+Krypt has **no `null` pointer** and **no exceptions**. Absence of a value and recoverable errors are modeled directly in the type system:
 
-### `Option[T]`
+- **`Option[T]`**: Either `Some(value)` or `None`.
+- **`Result[T, E]`**: Either `Ok(value)` or `Err(error)`.
+
+### Using `Option[T]`
 
 ```krypt
-def safe_div(a: i64, b: i64) -> Option[i64]:
-    if b == 0:
-        return None
-    return Some(a / b)
+def find_even(nums: &[i64]) -> Option[i64]:
+    for n in nums:
+        if n % 2 == 0:
+            return Some(n)
+    return None
 
 def main():
-    match safe_div(42, 6):
+    let data = [1, 3, 7, 8, 9]
+    match find_even(&data):
         case Some(val):
-            println("Result = {}", val)
+            println("First even = {}", val)
         case None:
-            println("Cannot divide by zero")
+            println("No even number found")
 ```
 
-> When using `None` in a `let` binding, include a type annotation so the compiler knows `T`:
-> `let empty: Option[i64] = None`
+> **Tip:** If you assign `None` directly to a variable without context, add a type annotation so Krypt knows `T`:
+> `let mut cached: Option[i64] = None`
 
-### `Result[T, E]`
+### Using `Result[T, E]`
 
 ```krypt
-def parse_positive(n: i64) -> Result[i64, str]:
-    if n <= 0:
-        return Err("number must be positive")
+def parse_port(n: i64) -> Result[i64, str]:
+    if n < 1 or n > 65535:
+        return Err("port must be between 1 and 65535")
     return Ok(n)
 
 def main():
-    match parse_positive(-5):
-        case Ok(v):
-            println("Valid: {}", v)
+    match parse_port(8080):
+        case Ok(port):
+            println("Listening on {}", port)
         case Err(msg):
-            println("Error: {}", msg)
+            println("Invalid port: {}", msg)
 ```
+
+> **Shortcut:** Inside functions returning `Result` or `Option`, use the postfix `?` operator (Chapter 20) instead of writing verbose `match` boilerplate for every step.

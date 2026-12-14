@@ -19,12 +19,13 @@
 - [13. Strings & Built-in Functions](ch13-strings-built-in-functions.md)
 - [14. Compiler Diagnostics & Common Errors](ch14-compiler-diagnostics-common-errors.md)
 - [15. Methods & `impl` Blocks](ch15-methods-impl-blocks.md)
-- [16. Collections & Memory Primitives (`Vec`, `&[T]`, `Box`)](ch16-collections-memory-primitives-vec-t-box.md)
-- [17. Traits & Generics](ch17-traits-generics.md)
+- [16. Collections & Memory Primitives (`Vec`, `&[T]`, `Box`, `HashMap`)](ch16-collections-memory-primitives-vec-t-box-hashmap.md)
+- [17. Traits, Generics & Dynamic Dispatch (`dyn Trait`)](ch17-traits-generics-dynamic-dispatch-dyn-trait.md)
 - [18. Low-Level Systems & C FFI (`unsafe`, Raw Pointers, `extern "C"`)](ch18-low-level-systems-c-ffi-unsafe-raw-pointers-extern-c.md)
 - [19. Modules & `krypt.toml` Projects](ch19-modules-krypt-toml-projects.md)
 - [20. Core Standard Library (`std.fs`, `std.io`, `std.env`) & `?` Operator](ch20-core-standard-library-std-fs-std-io-std-env-operator.md)
-- [21. Complete Examples & Roadmap](ch21-complete-examples-roadmap.md)
+- [21. Closures, Function Types & Higher-Order Methods](ch21-closures-function-types-higher-order-methods.md)
+- [22. Tooling (`kryptc fmt` & `kryptc lsp`), Examples & Roadmap](ch22-tooling-kryptc-fmt-kryptc-lsp-examples-roadmap.md)
 
 # Reference
 

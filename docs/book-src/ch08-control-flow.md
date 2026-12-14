@@ -2,39 +2,50 @@
 
 ### `if` / `elif` / `else`
 
-Conditions must evaluate to `bool` (there is no implicit truthiness on integers or strings):
+Conditions must evaluate strictly to `bool` (integers and strings are **not** implicitly truthy):
 
 ```krypt
-def classify(n: i64) -> str:
-    if n < 0:
-        return "negative"
-    elif n == 0:
-        return "zero"
+def grade(score: i64) -> str:
+    if score >= 90:
+        return "A"
+    elif score >= 80:
+        return "B"
+    elif score >= 70:
+        return "C"
     else:
-        return "positive"
+        return "F"
 ```
 
 ### `while` Loops
 
+Repeat a block while a `bool` condition holds:
+
 ```krypt
-let mut i = 1
-while i <= 5:
-    println("i = {}", i)
-    i += 1
+let mut n = 1
+while n < 100:
+    n *= 2
+println("first power >= 100 is {}", n)
 ```
 
-### `for` Range Loops
+### `for` Loops (Ranges & Collections)
 
-Iterate over integer (`i64`) ranges using `..` (exclusive end) or `..=` (inclusive end):
+Iterate over integer ranges (`start..end` exclusive, `start..=end` inclusive) or directly over `Vec[T]` and `&[T]` elements:
 
 ```krypt
-# Prints 0, 1, 2, 3, 4
+# Exclusive range: 0, 1, 2, 3, 4
 for i in 0..5:
-    println("{}", i)
+    println("index = {}", i)
 
-# Prints 1, 2, 3, 4, 5
+# Inclusive range: 1, 2, 3, 4, 5
 for i in 1..=5:
-    println("{}", i)
+    println("step = {}", i)
+
+# Collection iteration
+let primes = [2, 3, 5, 7]
+for p in primes:
+    println("prime = {}", p)
 ```
 
-Both `break` and `continue` are supported inside `while` and `for` loops.
+### `break` and `continue`
+
+Both `while` and `for` loops support `break` (exit loop immediately) and `continue` (skip to next iteration). Krypt automatically cleans up any loop-local owned values before jumping.

@@ -210,8 +210,19 @@ impl<'a> Lexer<'a> {
                 _ => {}
             }
 
-            self.at_line_start = false;
+            // Line continuation for indented `.method(...)` chaining
             let current = *self.indent_stack.last().unwrap_or(&0);
+            if self.peek() == Some(b'.')
+                && self.peek_next() != Some(b'.')
+                && spaces >= current
+                && matches!(self.tokens.last().map(|t| &t.kind), Some(TokenKind::Newline))
+            {
+                self.tokens.pop();
+                self.at_line_start = false;
+                return Ok(());
+            }
+
+            self.at_line_start = false;
             let span = Span::new(line_start, self.pos, line, 1);
 
             if spaces > current {

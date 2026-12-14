@@ -559,7 +559,7 @@ def run_cmd(cmd: &Command):
 Matching on a variable **borrows** it rather than moving it, so non-`Copy` structs or enums remain valid after the `match` block (if payload bindings are copied or borrowed as references):
 
 ```krypt
-let msg = Ok(42)
+let msg: Result[i64, str] = Ok(42)
 match msg:
     case Ok(n):
         println("Got {}", n)

@@ -36,13 +36,6 @@ impl Json {
         }
     }
 
-    fn first(&self) -> Option<&Json> {
-        match self {
-            Json::Arr(items) => items.first(),
-            _ => None,
-        }
-    }
-
     fn to_json_string(&self) -> String {
         match self {
             Json::Null => "null".to_string(),
@@ -344,7 +337,10 @@ impl LspServer {
                         .and_then(Json::as_str);
                     let text = p
                         .get("contentChanges")
-                        .and_then(Json::first)
+                        .and_then(|c| match c {
+                            Json::Arr(items) => items.last(),
+                            _ => None,
+                        })
                         .and_then(|c| c.get("text"))
                         .and_then(Json::as_str);
                     if let (Some(uri), Some(text)) = (uri, text) {
@@ -534,8 +530,13 @@ fn hover_info_at(checked: &CheckedModule, text: &str, offset: usize) -> Option<S
     let mut best_expr: Option<(usize, &Type)> = None;
     let mut best_let: Option<(usize, &Type)> = None;
 
-    for mf in &checked.mono_fns {
-        for (&(start, end), ty) in &mf.info.expr_types {
+    for info in checked
+        .mono_fns
+        .iter()
+        .map(|mf| &mf.info)
+        .chain(checked.closures.iter().map(|c| &c.info))
+    {
+        for (&(start, end), ty) in &info.expr_types {
             if start <= offset && offset < end {
                 let len = end - start;
                 if best_expr.map(|(blen, _)| len < blen).unwrap_or(true) {
@@ -543,7 +544,7 @@ fn hover_info_at(checked: &CheckedModule, text: &str, offset: usize) -> Option<S
                 }
             }
         }
-        for (&(start, end), ty) in &mf.info.let_types {
+        for (&(start, end), ty) in &info.let_types {
             if start <= offset && offset < end {
                 let len = end - start;
                 if best_let.map(|(blen, _)| len < blen).unwrap_or(true) {

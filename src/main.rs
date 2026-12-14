@@ -75,8 +75,7 @@ fn main() {
         return;
     }
 
-    let (input_path, manifest_opt, rest_args) = resolve_target(&args[1..]);
-    let out_flag = parse_output_flag(rest_args);
+    let (input_path, manifest_opt, out_flag) = resolve_target_and_output(&args[1..]);
 
     match cmd {
         "check" => {
@@ -149,17 +148,45 @@ fn main() {
     }
 }
 
-fn resolve_target<'a>(rest: &'a [String]) -> (PathBuf, Option<KryptManifest>, &'a [String]) {
-    if let Some(first) = rest.first() {
-        if !first.starts_with('-') {
-            return (PathBuf::from(first), None, &rest[1..]);
+fn resolve_target_and_output(rest: &[String]) -> (PathBuf, Option<KryptManifest>, Option<PathBuf>) {
+    let mut input_file: Option<PathBuf> = None;
+    let mut out_flag: Option<PathBuf> = None;
+    let mut i = 0;
+    while i < rest.len() {
+        let arg = &rest[i];
+        if arg == "-o" {
+            if i + 1 < rest.len() {
+                out_flag = Some(PathBuf::from(&rest[i + 1]));
+                i += 2;
+                continue;
+            } else {
+                eprintln!("error: missing output path after '-o'");
+                process::exit(1);
+            }
+        } else if !arg.starts_with('-') && input_file.is_none() {
+            input_file = Some(PathBuf::from(arg));
+        } else if arg.starts_with('-') {
+            eprintln!("error: unknown flag '{}'", arg);
+            process::exit(1);
         }
+        i += 1;
+    }
+
+    if let Some(file) = input_file {
+        let abs_dir = fs::canonicalize(&file)
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.to_path_buf()));
+        let manifest = abs_dir
+            .as_deref()
+            .and_then(project::find_manifest)
+            .map(|(_, m)| m);
+        return (file, manifest, out_flag);
     }
 
     let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     if let Some((proj_root, manifest)) = project::find_manifest(&cwd) {
         let entry = proj_root.join(&manifest.entry);
-        return (entry, Some(manifest), rest);
+        return (entry, Some(manifest), out_flag);
     }
 
     eprintln!("error: missing input file path and no 'krypt.toml' found in current directory");
@@ -249,17 +276,6 @@ fn run_fmt(rest: &[String]) {
     if check_only && needs_fmt {
         process::exit(1);
     }
-}
-
-fn parse_output_flag(rest: &[String]) -> Option<PathBuf> {
-    let mut i = 0;
-    while i < rest.len() {
-        if rest[i] == "-o" && i + 1 < rest.len() {
-            return Some(PathBuf::from(&rest[i + 1]));
-        }
-        i += 1;
-    }
-    None
 }
 
 fn exe_suffix() -> &'static str {
