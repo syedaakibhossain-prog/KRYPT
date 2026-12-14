@@ -1754,49 +1754,9 @@ impl Checker {
                 }
             }
             AssignTarget::Field { object, field } => {
-                let var_name = match &object.kind {
-                    ExprKind::Var(n) => Some(n.clone()),
-                    ExprKind::SelfVal => Some("self".to_string()),
-                    _ => None,
-                };
-                if let Some(name) = var_name {
-                    let info = self.lookup_var(&name).cloned().ok_or_else(|| {
-                        Diagnostic::error(format!("cannot find variable '{}'", name), object.span)
-                    })?;
-                    self.ensure_usable(&name, object.span)?;
-                    match &info.ty {
-                        Type::Ref { is_mut: true, .. } => {}
-                        Type::Ref { is_mut: false, .. } => {
-                            return Err(Diagnostic::error(
-                                format!(
-                                    "cannot mutate field '{}' through immutable reference",
-                                    field
-                                ),
-                                span,
-                            ));
-                        }
-                        _ => {
-                            if !info.is_mut {
-                                return Err(Diagnostic::error(
-                                    format!(
-                                        "cannot mutate field '{}' of immutable variable '{}'",
-                                        field, name
-                                    ),
-                                    span,
-                                ));
-                            }
-                            if info.shared_borrows > 0 || info.mut_borrowed {
-                                return Err(Diagnostic::error(
-                                    format!("cannot mutate '{}' while it is borrowed", name),
-                                    span,
-                                ));
-                            }
-                        }
-                    }
-                }
                 let obj_ty = self.check_expr_borrow_read(object)?;
                 let base_ty = peel_ref_or_box(&obj_ty);
-                match base_ty {
+                let field_ty = match base_ty {
                     Type::Struct(sname) => self
                         .structs
                         .get(sname)
@@ -1814,7 +1774,9 @@ impl Checker {
                             span,
                         ));
                     }
-                }
+                };
+                self.ensure_mut_receiver(object, &format!("field '{}'", field), span)?;
+                field_ty
             }
             AssignTarget::Index { target, index } => {
                 let idx_ty = self.check_expr(index, Some(&Type::I64))?;
@@ -1976,6 +1938,33 @@ impl Checker {
                 let ty = info.ty.clone();
                 self.record_expr_type(expr.span, ty.clone());
                 Ok(ty)
+            }
+            ExprKind::Field { object, field } => {
+                self.check_field_access(object, field, expr.span, true)
+            }
+            ExprKind::Deref(inner) => {
+                let inner_ty = self.check_expr_borrow_read(inner)?;
+                let pointee = match inner_ty {
+                    Type::Ref { inner: p, .. } | Type::Box(p) => *p,
+                    Type::RawPtr { inner: p, .. } => {
+                        if self.unsafe_depth == 0 {
+                            return Err(Diagnostic::error(
+                                "dereference of raw pointer requires an 'unsafe:' block",
+                                expr.span,
+                            ));
+                        }
+                        *p
+                    }
+                    other => {
+                        return Err(Diagnostic::error(
+                            format!("cannot dereference non-pointer type '{}'", other),
+                            expr.span,
+                        ));
+                    }
+                };
+                self.register_generic_type(&pointee);
+                self.record_expr_type(expr.span, pointee.clone());
+                Ok(pointee)
             }
             _ => self.check_expr(expr, None),
         }
@@ -2191,6 +2180,13 @@ impl Checker {
                 let inner_ty = match &inner.kind {
                     ExprKind::Var(name) => self.check_temp_borrow(name, *is_mut, expr.span, inner.span)?,
                     ExprKind::SelfVal => self.check_temp_borrow("self", *is_mut, expr.span, inner.span)?,
+                    ExprKind::Field { .. } => {
+                        let ty = self.check_expr_borrow_read(inner)?;
+                        if *is_mut {
+                            self.ensure_mut_receiver(inner, &ty.to_string(), expr.span)?;
+                        }
+                        ty
+                    }
                     _ => self.check_expr(inner, None)?,
                 };
                 Type::Ref {
@@ -2437,87 +2433,7 @@ impl Checker {
                 Type::Struct(sname)
             }
             ExprKind::Field { object, field } => {
-                if let ExprKind::Var(ename) = &object.kind {
-                    if let Some(einfo) = self.enums.get(ename) {
-                        let v = einfo
-                            .variants
-                            .iter()
-                            .find(|v| &v.name == field)
-                            .ok_or_else(|| {
-                                Diagnostic::error(
-                                    format!("enum '{}' has no variant '{}'", ename, field),
-                                    expr.span,
-                                )
-                            })?;
-                        if !v.fields.is_empty() {
-                            return Err(Diagnostic::error(
-                                format!(
-                                    "variant '{}.{}' requires {} argument(s)",
-                                    ename,
-                                    field,
-                                    v.fields.len()
-                                ),
-                                expr.span,
-                            ));
-                        }
-                        let ty = Type::Enum(ename.clone());
-                        self.register_generic_type(&ty);
-                        self.record_expr_type(expr.span, ty.clone());
-                        self.enum_variant_types
-                            .insert((expr.span.start, expr.span.end), ename.clone());
-                        return Ok(ty);
-                    }
-                }
-                if let ExprKind::TypeApp { name: ename, type_args } = &object.kind {
-                    if let Some(def) = self.generic_enums.get(ename).cloned() {
-                        let mut concrete = Vec::new();
-                        for ta in type_args {
-                            concrete.push(self.resolve_type(ta)?);
-                        }
-                        let ety = self.instantiate_generic_enum(&def, &concrete, expr.span)?;
-                        if let Type::Enum(mangled) = &ety {
-                            self.enum_variant_types
-                                .insert((expr.span.start, expr.span.end), mangled.clone());
-                        }
-                        self.record_expr_type(expr.span, ety.clone());
-                        return Ok(ety);
-                    }
-                }
-
-                let obj_ty = self.check_expr_borrow_read(object)?;
-                let base_ty = peel_ref_or_box(&obj_ty);
-                match base_ty {
-                    Type::Struct(sname) => {
-                        let sinfo = self.structs.get(sname).unwrap();
-                        let fty = sinfo
-                            .fields
-                            .iter()
-                            .find(|(n, _)| n == field)
-                            .map(|(_, t)| t.clone())
-                            .ok_or_else(|| {
-                                Diagnostic::error(
-                                    format!("struct '{}' has no field '{}'", sname, field),
-                                    expr.span,
-                                )
-                            })?;
-                        if !fty.is_copy() {
-                            return Err(Diagnostic::error(
-                                format!(
-                                    "cannot move non-Copy field '{}' out of struct '{}'",
-                                    field, sname
-                                ),
-                                expr.span,
-                            ));
-                        }
-                        fty
-                    }
-                    other => {
-                        return Err(Diagnostic::error(
-                            format!("cannot access field '{}' on '{}'", field, other),
-                            expr.span,
-                        ));
-                    }
-                }
+                return self.check_field_access(object, field, expr.span, false);
             }
             ExprKind::Call { callee, args } => self.check_call(callee, args, expected, expr.span)?,
             ExprKind::MethodCall {
@@ -3533,8 +3449,20 @@ impl Checker {
                 if !args.is_empty() {
                     return Err(Diagnostic::error(".into_inner() takes 0 arguments", span));
                 }
-                if let ExprKind::Var(vname) = &receiver.kind {
-                    self.consume_var(vname, receiver.span)?;
+                match &receiver.kind {
+                    ExprKind::Var(vname) => {
+                        self.consume_var(vname, receiver.span)?;
+                    }
+                    ExprKind::SelfVal => {
+                        self.consume_var("self", receiver.span)?;
+                    }
+                    ExprKind::Field { .. } | ExprKind::Deref(_) => {
+                        return Err(Diagnostic::error(
+                            "cannot move Box out of borrowed field or reference via '.into_inner()'",
+                            span,
+                        ));
+                    }
+                    _ => {}
                 }
                 self.call_targets.insert(
                     (span.start, span.end),
@@ -3701,8 +3629,23 @@ impl Checker {
                 self.ensure_mut_receiver(receiver, &type_key, span)?;
             }
             ReceiverKind::Value { .. } => {
-                if let ExprKind::Var(vname) = &receiver.kind {
-                    self.consume_var(vname, receiver.span)?;
+                match &receiver.kind {
+                    ExprKind::Var(vname) => {
+                        self.consume_var(vname, receiver.span)?;
+                    }
+                    ExprKind::SelfVal => {
+                        self.consume_var("self", receiver.span)?;
+                    }
+                    ExprKind::Field { .. } | ExprKind::Deref(_) if !base_ty.is_copy() => {
+                        return Err(Diagnostic::error(
+                            format!(
+                                "cannot move non-Copy value of type '{}' out of borrowed field or reference to call '{}'",
+                                base_ty, method
+                            ),
+                            span,
+                        ));
+                    }
+                    _ => {}
                 }
             }
             ReceiverKind::Ref { is_mut: false } => {}
@@ -3750,44 +3693,220 @@ impl Checker {
         Ok(sig.return_type)
     }
 
+    fn check_field_access(
+        &mut self,
+        object: &Expr,
+        field: &str,
+        expr_span: Span,
+        allow_non_copy: bool,
+    ) -> Result<Type, Diagnostic> {
+        if let ExprKind::Var(ename) = &object.kind {
+            if let Some(einfo) = self.enums.get(ename) {
+                let v = einfo
+                    .variants
+                    .iter()
+                    .find(|v| &v.name == field)
+                    .ok_or_else(|| {
+                        Diagnostic::error(
+                            format!("enum '{}' has no variant '{}'", ename, field),
+                            expr_span,
+                        )
+                    })?;
+                if !v.fields.is_empty() {
+                    return Err(Diagnostic::error(
+                        format!(
+                            "variant '{}.{}' requires {} argument(s)",
+                            ename,
+                            field,
+                            v.fields.len()
+                        ),
+                        expr_span,
+                    ));
+                }
+                let ty = Type::Enum(ename.clone());
+                self.register_generic_type(&ty);
+                self.record_expr_type(expr_span, ty.clone());
+                self.enum_variant_types
+                    .insert((expr_span.start, expr_span.end), ename.clone());
+                return Ok(ty);
+            }
+        }
+        if let ExprKind::TypeApp { name: ename, type_args } = &object.kind {
+            if let Some(def) = self.generic_enums.get(ename).cloned() {
+                let mut concrete = Vec::new();
+                for ta in type_args {
+                    concrete.push(self.resolve_type(ta)?);
+                }
+                let ety = self.instantiate_generic_enum(&def, &concrete, expr_span)?;
+                if let Type::Enum(mangled) = &ety {
+                    self.enum_variant_types
+                        .insert((expr_span.start, expr_span.end), mangled.clone());
+                }
+                self.record_expr_type(expr_span, ety.clone());
+                return Ok(ety);
+            }
+        }
+
+        let obj_ty = self.check_expr_borrow_read(object)?;
+        let base_ty = peel_ref_or_box(&obj_ty);
+        let fty = match base_ty {
+            Type::Struct(sname) => {
+                let sinfo = self.structs.get(sname).unwrap();
+                let fty = sinfo
+                    .fields
+                    .iter()
+                    .find(|(n, _)| n == field)
+                    .map(|(_, t)| t.clone())
+                    .ok_or_else(|| {
+                        Diagnostic::error(
+                            format!("struct '{}' has no field '{}'", sname, field),
+                            expr_span,
+                        )
+                    })?;
+                if !allow_non_copy && !fty.is_copy() {
+                    return Err(Diagnostic::error(
+                        format!(
+                            "cannot move non-Copy field '{}' out of struct '{}'",
+                            field, sname
+                        ),
+                        expr_span,
+                    ));
+                }
+                fty
+            }
+            other => {
+                return Err(Diagnostic::error(
+                    format!("cannot access field '{}' on '{}'", field, other),
+                    expr_span,
+                ));
+            }
+        };
+        self.register_generic_type(&fty);
+        self.record_expr_type(expr_span, fty.clone());
+        Ok(fty)
+    }
+
     fn ensure_mut_receiver(
         &self,
         receiver: &Expr,
         type_label: &str,
         span: Span,
     ) -> Result<(), Diagnostic> {
-        let vname = match &receiver.kind {
-            ExprKind::Var(n) => Some(n.as_str()),
-            ExprKind::SelfVal => Some("self"),
-            _ => None,
-        };
-        if let Some(name) = vname {
-            let info = self.lookup_var(name).unwrap();
-            match &info.ty {
-                Type::Ref { is_mut: true, .. } => {}
-                Type::Ref { is_mut: false, .. } => {
+        let mut cur = receiver;
+        loop {
+            match &cur.kind {
+                ExprKind::Var(name) => return self.ensure_mut_var(name, type_label, span),
+                ExprKind::SelfVal => return self.ensure_mut_var("self", type_label, span),
+                ExprKind::Field { object, .. } => {
+                    if let Some(obj_ty) = self.expr_types.get(&(object.span.start, object.span.end)) {
+                        match obj_ty {
+                            Type::Ref { is_mut: false, .. } => {
+                                return Err(Diagnostic::error(
+                                    format!(
+                                        "cannot mutate '{}' through immutable reference '{}'",
+                                        type_label, obj_ty
+                                    ),
+                                    span,
+                                ));
+                            }
+                            Type::RawPtr { is_mut: false, .. } => {
+                                return Err(Diagnostic::error(
+                                    format!(
+                                        "cannot mutate '{}' through const raw pointer '{}'",
+                                        type_label, obj_ty
+                                    ),
+                                    span,
+                                ));
+                            }
+                            _ => {}
+                        }
+                    }
+                    cur = object.as_ref();
+                }
+                ExprKind::Deref(inner) => {
+                    if let Some(inner_ty) = self.expr_types.get(&(inner.span.start, inner.span.end)) {
+                        match inner_ty {
+                            Type::Ref { is_mut: false, .. } => {
+                                return Err(Diagnostic::error(
+                                    format!(
+                                        "cannot mutate '{}' through immutable reference '{}'",
+                                        type_label, inner_ty
+                                    ),
+                                    span,
+                                ));
+                            }
+                            Type::RawPtr { is_mut: false, .. } => {
+                                return Err(Diagnostic::error(
+                                    format!(
+                                        "cannot mutate '{}' through const raw pointer '{}'",
+                                        type_label, inner_ty
+                                    ),
+                                    span,
+                                ));
+                            }
+                            Type::RawPtr { is_mut: true, .. } => {
+                                if self.unsafe_depth == 0 {
+                                    return Err(Diagnostic::error(
+                                        "dereference of raw pointer requires an 'unsafe:' block",
+                                        span,
+                                    ));
+                                }
+                                return Ok(());
+                            }
+                            _ => {}
+                        }
+                    }
+                    cur = inner.as_ref();
+                }
+                _ => {
                     return Err(Diagnostic::error(
-                        format!("cannot call mutable method on immutable '&{}'", type_label),
+                        format!(
+                            "cannot mutate temporary or unsupported '{}' receiver expression",
+                            type_label
+                        ),
                         span,
                     ));
                 }
-                _ => {
-                    if !info.is_mut {
-                        return Err(Diagnostic::error(
-                            format!("cannot mutate immutable {} '{}'", type_label, name),
-                            span,
-                        ));
-                    }
-                    if info.shared_borrows > 0 || info.mut_borrowed {
-                        return Err(Diagnostic::error(
-                            format!("cannot mutate '{}' while it is borrowed", name),
-                            span,
-                        ));
-                    }
-                }
             }
         }
-        Ok(())
+    }
+
+    fn ensure_mut_var(
+        &self,
+        name: &str,
+        type_label: &str,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        self.ensure_usable(name, span)?;
+        let info = self.lookup_var(name).ok_or_else(|| {
+            Diagnostic::error(format!("cannot find variable '{}' in scope", name), span)
+        })?;
+        if info.shared_borrows > 0 || info.mut_borrowed {
+            return Err(Diagnostic::error(
+                format!("cannot mutate '{}' while it is borrowed", name),
+                span,
+            ));
+        }
+        match &info.ty {
+            Type::Ref { is_mut: true, .. } => Ok(()),
+            Type::Ref { is_mut: false, .. } => Err(Diagnostic::error(
+                format!("cannot call mutable method on immutable '&{}'", type_label),
+                span,
+            )),
+            Type::Slice(_) => Err(Diagnostic::error(
+                "cannot mutate elements of immutable slice '&[T]'",
+                span,
+            )),
+            _ => {
+                if !info.is_mut {
+                    return Err(Diagnostic::error(
+                        format!("cannot mutate immutable {} '{}'", type_label, name),
+                        span,
+                    ));
+                }
+                Ok(())
+            }
+        }
     }
 
     fn ensure_usable(&self, name: &str, span: Span) -> Result<(), Diagnostic> {

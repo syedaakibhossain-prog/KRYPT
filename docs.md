@@ -1,4 +1,4 @@
-# The Krypt Programming Language — Official Documentation (v0.3.5)
+# The Krypt Programming Language — Official Documentation (v0.3.6)
 
 Welcome to **Krypt** (`.kr`) — a statically typed, compiled systems programming language that pairs **Python's clean, indentation-based syntax** with **Rust's ownership, simplified borrowing, algebraic data types, traits, and zero-garbage-collector memory safety**.
 
@@ -110,7 +110,7 @@ kryptc --version
 
 ### Option B: Manual Archive Download (No Rust Required)
 
-Download the prebuilt archive for your platform from [GitHub Releases (`v0.3.5`)](https://github.com/syedaakibhossain-prog/KRYPT/releases/tag/v0.3.5):
+Download the prebuilt archive for your platform from [GitHub Releases (`v0.3.6`)](https://github.com/syedaakibhossain-prog/KRYPT/releases/tag/v0.3.6):
 
 | Platform | Archive |
 |----------|---------|
@@ -139,7 +139,7 @@ If you have the Rust toolchain (`cargo` + `rustc`) installed:
 
 ```bash
 # Install directly from GitHub
-cargo install --git https://github.com/syedaakibhossain-prog/KRYPT.git --tag v0.3.5
+cargo install --git https://github.com/syedaakibhossain-prog/KRYPT.git --tag v0.3.6
 
 # Or clone and install locally
 git clone https://github.com/syedaakibhossain-prog/KRYPT.git
@@ -502,7 +502,7 @@ def main():
     println("age = {}", alice.age)
 ```
 
-> **Note:** Structs are **move types** by default. Pass `&User` when reading or `&mut User` when modifying fields so the caller keeps ownership. Accessing a field through `&User` or `&mut User` (`u.age`) auto-dereferences cleanly.
+> **Note:** Structs are **move types** by default. Pass `&User` when reading or `&mut User` when modifying fields so the caller keeps ownership. Accessing fields through `&User` or `&mut User` (`u.age`, `u.name.as_str()`) auto-dereferences cleanly without moving owned fields—moving a non-`Copy` field directly by value (`return u.name`) is rejected at compile time.
 
 ### Enums (Tagged Unions / Algebraic Data Types)
 
@@ -701,7 +701,31 @@ def main():
     push_bang(&mut s)     # Safe to mutably borrow again
 ```
 
-### 3. Branch-Aware Move Checking (`MaybeMoved`)
+### 3. Borrowing & Mutating Struct Fields
+
+When you hold a reference (`&User`, `&mut User`) or an owned struct, **calling methods on a non-`Copy` field** (such as `.as_str()`, `.len()`, `.clone()`) or passing **`&user.name`** borrows the field in place without moving it:
+
+```krypt
+struct User:
+    name: String
+
+impl User:
+    def display(&self):
+        println("{}", self.name.as_str())  # Borrowed read: does NOT move self.name
+
+    def duplicate_name(&self) -> String:
+        return self.name.clone()           # Clones out of &self without moving
+
+    def shout(&mut self):
+        self.name.push_str("!")            # Allowed because &mut self is mutable
+```
+
+Krypt enforces two strict rules on struct fields:
+
+- **No moving non-`Copy` fields out by value**: Writing `return user.name` or `let s = user.name` fails with `cannot move non-Copy field 'name' out of struct 'User'`. Use `user.name.clone()` or borrow with `&user.name` / `.as_str()`.
+- **Mutability propagates from the root**: Calling a mutable method like `user.name.push_str("!")` (or taking `&mut user.name`) is allowed only when `user` is `&mut User` or an unborrowed `let mut user`—attempting it through `user: &User` or an immutable `let user` is rejected at compile time.
+
+### 4. Branch-Aware Move Checking (`MaybeMoved`)
 
 If a value is moved inside only one arm of an `if`/`else`, Krypt tracks it as `MaybeMoved` after the `if` and refuses to read or move it again unless both branches leave it owned (or you reassign a `let mut` variable):
 
@@ -712,7 +736,7 @@ if cond:
 # println("{}", s)  # ERROR: 's' may have been moved
 ```
 
-### 4. No Dangling References
+### 5. No Dangling References
 
 Returning a reference to a function-local variable is always rejected because the local stack frame disappears when the function returns:
 
@@ -724,7 +748,7 @@ def bad_ref() -> &i64:
 
 Instead, return the owned value directly (`def good() -> i64: return 42`).
 
-### 5. Deterministic RAII Drop
+### 6. Deterministic RAII Drop
 
 When any block exits (normally, or via `return`, `break`, `continue`, or `?`), Krypt emits `drop` calls in reverse declaration order for all still-owned variables (`String`, `Vec[T]`, `Box[T]`, `HashMap[K, V]`, and structs/enums containing them). Variables that were moved earlier are automatically skipped using compile-time ownership flags.
 
@@ -800,6 +824,8 @@ error: use of moved value 's' (moved at line 7)
 | `cannot assign to immutable variable 'x'` | Reassigning or mutating a `let` variable | Declare `let mut x = ...` |
 | `use of moved value 'x'` | Using a non-`Copy` variable after moving it | Borrow with `&x`, clone with `x.clone()`, or take `&T` in the callee |
 | `cannot borrow 'x' as mutable because it is already borrowed` | Active `&x` and `&mut x` overlap | End or drop the shared borrow before taking `&mut x` |
+| `cannot move non-Copy field 'f' out of struct 'S'` | Tried to move/copy a non-`Copy` field (`String`, `Vec`, `struct`) by value | Call `.clone()`, borrow `&s.f`, or call borrowing methods like `.as_str()` |
+| `cannot mutate '...' through immutable reference` | Called a `&mut` method on a `&T` parameter or immutable variable | Accept `&mut T` or declare the owner with `let mut` |
 | `function '...' must return '...' on all control-flow paths` | One `if`/`match` branch omits `return` | Ensure every path returns a matching value |
 | `requires an 'unsafe:' block` | Dereferencing `*T`/`*mut T` or calling `extern "C"` | Wrap the low-level operation inside `unsafe:` |
 
@@ -1359,6 +1385,6 @@ def main() -> i64:
 - [`examples/dyn_traits.kr`](examples/dyn_traits.kr) — `&dyn Trait` fat-pointer vtable dispatch and `Vec[&dyn Trait]`
 - [`examples/modules_demo/`](examples/modules_demo/) — Multi-file `import` + `krypt.toml` project
 
-### Planned Roadmap (Beyond v0.3.5)
+### Planned Roadmap (Beyond v0.3.6)
 
 - **v0.4**: Direct native backend option (Cranelift / LLVM) alongside C99 output, macro system, and full VS Code LSP client wiring.

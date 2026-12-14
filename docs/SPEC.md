@@ -1,4 +1,4 @@
-# Krypt Language Specification (v0.3.5)
+# Krypt Language Specification (v0.3.6)
 
 **Krypt** (`.kr`) is a statically typed, compiled systems programming language combining **Pythonic readability** (significant indentation, `def`, `:`, concise type inference) with **Rust-inspired safety and zero-cost abstractions** (value semantics, ownership, simplified borrowing, algebraic data types, traits, monomorphized generics, pattern matching, and isolated `unsafe` FFI), compiling via C99 + GCC to native binaries.
 
@@ -69,6 +69,7 @@
 5. **Mutable Borrows (`&mut x`)**: Requires `let mut`; at most one `&mut x` may be active, blocking reads, writes, and moves of `x`.
 6. **No Dangling References**: Returning `&local` from a function is rejected at compile time.
 7. **Deterministic Drop**: Owned values (`String`, `Vec[T]`, `Box[T]`, structs/enums with owned fields) still in an `Owned` state at scope exit emit automatic cleanup calls before block exit, `break`, `continue`, `return`, or `?`.
+8. **Borrow-Aware Field Access**: Reading/borrowing fields or invoking non-mutating methods on non-`Copy` struct fields (`&s.field`, `s.field.as_str()`, `s.field.clone()`) does not move ownership; moving a non-`Copy` field out by value remains rejected, and `&mut` method/borrow validation traces nested field chains back to the root owner/reference.
 
 ---
 
@@ -85,5 +86,5 @@
 
 ## 6. Roadmap
 
-- **v0.1 – v0.3.5 (Implemented)**: Indentation-aware lexer, recursive-descent/Pratt parser, ownership & borrow checker, C99 RAII codegen, `impl` methods, traits, `&dyn Trait` vtable dispatch, monomorphized generics, `Vec[T]`/`&[T]`/`Box[T]`/`HashMap[K, V]`, string helpers, closures (`fn(T) -> U`) & higher-order collection methods, `unsafe:`/`*T`/`extern "C"`, multi-file `import` + `krypt.toml`, `?` operator, `std.fs`/`std.io`/`std.env`, `@test` runner (`kryptc test`), formatter (`kryptc fmt`), and built-in LSP server (`kryptc lsp`).
+- **v0.1 – v0.3.6 (Implemented)**: Indentation-aware lexer, recursive-descent/Pratt parser, ownership & borrow checker (including borrow-aware struct field reads and root mutability tracing), C99 RAII codegen, `impl` methods, traits, `&dyn Trait` vtable dispatch, monomorphized generics, `Vec[T]`/`&[T]`/`Box[T]`/`HashMap[K, V]`, string helpers, closures (`fn(T) -> U`) & higher-order collection methods, `unsafe:`/`*T`/`extern "C"`, multi-file `import` + `krypt.toml`, `?` operator, `std.fs`/`std.io`/`std.env`, `@test` runner (`kryptc test`), formatter (`kryptc fmt`), and built-in LSP server (`kryptc lsp`).
 - **v0.4 (Next)**: Optional Cranelift/LLVM direct native backend alongside C99 output.

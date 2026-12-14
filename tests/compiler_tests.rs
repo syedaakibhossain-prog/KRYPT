@@ -799,6 +799,259 @@ fn lsp_initialize_diagnostics_and_hover() {
     assert!(exit_now);
 }
 
+#[test]
+fn compiles_task_describe_borrowed_string_field() {
+    let src = r#"
+enum TaskStatus:
+    Pending
+    InProgress
+    Completed
+
+struct Task:
+    id: i64
+    title: String
+    priority: i64
+    status: TaskStatus
+
+impl Task:
+    def describe(&self):
+        println(
+            "[{}] {} | Priority: {}",
+            self.id,
+            self.title.as_str(),
+            self.priority
+        )
+
+def print_task(task: &Task):
+    task.describe()
+
+def main():
+    let t = Task(
+        id: 1,
+        title: String.from("Write compiler tests"),
+        priority: 3,
+        status: TaskStatus.Pending
+    )
+    print_task(&t)
+"#;
+    let c = compile_to_c(src).expect("should allow borrowed .as_str() on Task.title");
+    assert!(c.contains("self->title.data"));
+}
+
+#[test]
+fn allows_shared_ref_string_field_read() {
+    let src = r#"
+struct User:
+    name: String
+
+impl User:
+    def display(&self):
+        println("{}", self.name.as_str())
+
+def main():
+    let u = User(name: String.from("Aakib"))
+    u.display()
+"#;
+    let c = compile_to_c(src).expect("Test A: shared-ref String read should pass");
+    assert!(c.contains("kr_m_User_display"));
+    assert!(c.contains("self->name.data"));
+}
+
+#[test]
+fn allows_clone_non_copy_field_via_shared_ref() {
+    let src = r#"
+struct User:
+    name: String
+
+impl User:
+    def duplicate_name(&self) -> String:
+        return self.name.clone()
+
+def main():
+    let u = User(name: String.from("Aakib"))
+    let copy = u.duplicate_name()
+    println("{}", copy.as_str())
+"#;
+    let c = compile_to_c(src).expect("Test B: clone non-Copy field via &self should pass");
+    assert!(c.contains("krypt_string_clone"));
+}
+
+#[test]
+fn rejects_moving_non_copy_field_out_of_borrowed_struct() {
+    let src = r#"
+struct User:
+    name: String
+
+def extract(user: &User) -> String:
+    return user.name
+
+def main():
+    return
+"#;
+    let err = check_source(src).expect_err("Test C/H: moving non-Copy field out of &User must fail");
+    assert!(
+        err.message.contains("cannot move non-Copy field 'name' out of struct 'User'"),
+        "unexpected error: {}",
+        err.message
+    );
+}
+
+#[test]
+fn rejects_mutating_field_through_shared_ref() {
+    let src = r#"
+struct User:
+    name: String
+
+def modify(user: &User):
+    user.name.push_str("!")
+
+def main():
+    let u = User(name: String.from("Aakib"))
+    modify(&u)
+"#;
+    let err = check_source(src).expect_err("Test D: mutating field through &User must fail");
+    assert!(
+        err.message.contains("immutable"),
+        "unexpected error: {}",
+        err.message
+    );
+
+    let src_self = r#"
+struct User:
+    name: String
+
+impl User:
+    def bad_append(&self):
+        self.name.push_str("!")
+
+def main():
+    return
+"#;
+    let err_self = check_source(src_self).expect_err("mutating field through &self must fail");
+    assert!(
+        err_self.message.contains("immutable"),
+        "unexpected error: {}",
+        err_self.message
+    );
+
+    let src_immut_var = r#"
+struct User:
+    name: String
+
+def main():
+    let u = User(name: String.from("Aakib"))
+    u.name.push_str("!")
+"#;
+    let err_var = check_source(src_immut_var).expect_err("mutating field on immutable let binding must fail");
+    assert!(
+        err_var.message.contains("immutable"),
+        "unexpected error: {}",
+        err_var.message
+    );
+}
+
+#[test]
+fn allows_mutating_field_through_mut_ref_and_nested_fields() {
+    let src = r#"
+struct Inner:
+    name: String
+
+struct Outer:
+    inner: Inner
+
+impl Inner:
+    def rename(&mut self):
+        self.name.push_str("!")
+
+def modify(user: &mut Inner):
+    user.name.push_str("?")
+
+def read_nested(o: &Outer) -> str:
+    return o.inner.name.as_str()
+
+def mutate_nested(o: &mut Outer):
+    o.inner.name.push_str("*")
+
+def main():
+    let mut o = Outer(inner: Inner(name: String.from("Krypt")))
+    mutate_nested(&mut o)
+    modify(&mut o.inner)
+    o.inner.rename()
+    println("{}", read_nested(&o))
+"#;
+    let c = compile_to_c(src).expect("Test E/F/G: mutating & reading nested fields should pass");
+    assert!(c.contains("krypt_string_push_str"));
+    assert!(c.contains("o->inner.name.data"));
+}
+
+#[test]
+fn allows_shared_borrow_of_field_and_rejects_mut_borrow_of_immut_field() {
+    let ok_src = r#"
+struct User:
+    name: String
+
+def read_str(s: &String):
+    println("{}", s.as_str())
+
+impl User:
+    def show(&self):
+        read_str(&self.name)
+
+def main():
+    let u = User(name: String.from("Krypt"))
+    u.show()
+"#;
+    compile_to_c(ok_src).expect("borrowing &self.name should succeed");
+
+    let bad_src = r#"
+struct User:
+    name: String
+
+def push_mut(s: &mut String):
+    s.push_str("!")
+
+def bad(user: &User):
+    push_mut(&mut user.name)
+
+def main():
+    return
+"#;
+    let err = check_source(bad_src).expect_err("&mut user.name on &User must fail");
+    assert!(
+        err.message.contains("immutable"),
+        "unexpected error: {}",
+        err.message
+    );
+}
+
+#[test]
+fn rejects_moving_non_copy_field_to_by_value_method() {
+    let src = r#"
+struct Inner:
+    label: String
+
+struct Holder:
+    inner: Inner
+
+impl Inner:
+    def consume(self):
+        println("{}", self.label.as_str())
+
+def take(h: &Holder):
+    h.inner.consume()
+
+def main():
+    return
+"#;
+    let err = check_source(src).expect_err("calling by-value method on non-Copy field must fail");
+    assert!(
+        err.message.contains("cannot move non-Copy"),
+        "unexpected error: {}",
+        err.message
+    );
+}
+
+
 
 
 
