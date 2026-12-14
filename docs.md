@@ -1,6 +1,8 @@
 # The Krypt Programming Language — Official Documentation (v0.3.5)
 
-Welcome to **Krypt** (`.kr`) — a statically typed, compiled systems programming language that pairs **Python's clean, indentation-based syntax** with **Rust's ownership, simplified borrowing, algebraic data types, and zero-garbage-collector memory safety**.
+Welcome to **Krypt** (`.kr`) — a statically typed, compiled systems programming language that pairs **Python's clean, indentation-based syntax** with **Rust's ownership, simplified borrowing, algebraic data types, traits, and zero-garbage-collector memory safety**.
+
+Whether you are coming from Python and want native speed and compile-time safety without curly-brace noise, or coming from C/Rust and want concise syntax that compiles cleanly through ISO C99, this guide walks you through everything from your first `"Hello, Krypt!"` to `unsafe` C FFI, `dyn Trait` dispatch, and multi-file packages.
 
 ---
 
@@ -22,46 +24,57 @@ Welcome to **Krypt** (`.kr`) — a statically typed, compiled systems programmin
 14. [Compiler Diagnostics & Common Errors](#14-compiler-diagnostics--common-errors)
 15. [Methods & `impl` Blocks](#15-methods--impl-blocks)
 16. [Collections & Memory Primitives (`Vec`, `&[T]`, `Box`, `HashMap`)](#16-collections--memory-primitives-vec-t-box-hashmap)
-17. [Traits & Generics](#17-traits--generics)
+17. [Traits, Generics & Dynamic Dispatch (`dyn Trait`)](#17-traits-generics--dynamic-dispatch-dyn-trait)
 18. [Low-Level Systems & C FFI (`unsafe`, Raw Pointers, `extern "C"`)](#18-low-level-systems--c-ffi-unsafe-raw-pointers-extern-c)
 19. [Modules & `krypt.toml` Projects](#19-modules--krypttoml-projects)
 20. [Core Standard Library (`std.fs`, `std.io`, `std.env`) & `?` Operator](#20-core-standard-library-stdfs-stdio-stdenv---operator)
 21. [Closures, Function Types & Higher-Order Methods](#21-closures-function-types--higher-order-methods)
-22. [Complete Examples & Roadmap](#22-complete-examples--roadmap)
+22. [Tooling (`kryptc fmt` & `kryptc lsp`), Examples & Roadmap](#22-tooling-kryptc-fmt--kryptc-lsp-examples--roadmap)
 
 ---
 
 ## 1. How Krypt Works
 
-Krypt is an **Ahead-of-Time (AOT)** compiled language. Unlike Python, there is no interpreter or runtime garbage collector; unlike C, memory ownership and aliasing rules are verified at compile time before any machine code is generated.
+Krypt is an **Ahead-of-Time (AOT)** compiled systems language. Unlike Python, there is no interpreter or runtime garbage collector; unlike C, memory ownership, move semantics, and reference aliasing are verified **at compile time** before any machine code is generated.
 
 ### Compilation Pipeline
 
 ```text
-  source.kr
+  source.kr  (+ imported .kr modules)
      │
      ▼
-  1. Lexer          Converts indentation into INDENT / DEDENT tokens
+  1. Lexer          Converts indentation into INDENT / DEDENT tokens (rejects tabs)
      │
      ▼
   2. Parser         Builds a strongly-typed Abstract Syntax Tree (AST)
      │
      ▼
-  3. Type & Borrow  Infers types, checks Move semantics & & / &mut aliasing rules
-     Checker
+  3. Type & Borrow  Infers types, checks Move semantics, & / &mut aliasing, traits,
+     Checker        generics, and unsafe boundaries
      │
      ▼
   4. C99 Codegen    Lowers AST into readable ISO C99 + deterministic RAII drops
      │
      ▼
-  5. GCC Backend    Compiles C99 (-std=c99 -O2) into a native executable
+  5. GCC Backend    Compiles C99 (-std=c99 -O2) into a native binary
 ```
+
+### Krypt Compared to Python, Rust, and C
+
+| Concept | Python | C | Rust | **Krypt** |
+|---------|--------|---|------|-----------|
+| Blocks | Indentation (`:`) | `{ ... }` | `{ ... }` | **Indentation (`:`)** |
+| Memory Model | Tracing GC / Refcounting | Manual `malloc`/`free` | Ownership + Lifetimes | **Ownership + Simplified Borrowing (no `'a` annotations)** |
+| Typing | Dynamic (runtime) | Static (weak) | Static (strong) | **Static (strong, type-inferred locals)** |
+| Null / Errors | `None` / Exceptions | `NULL` / error codes | `Option` / `Result` / `?` | **`Option[T]` / `Result[T, E]` / `?`** |
+| Generics Syntax | `list[int]` | Macros / `void*` | `Vec<T>` | **`Vec[T]` (square brackets)** |
+| Backend | Bytecode VM | Machine code | LLVM | **ISO C99 + `gcc` (native binary)** |
 
 ### Key Architectural Guarantees
 
-- **Zero Garbage Collector**: Heap values (such as `String`) are freed deterministically when their owning variable goes out of scope. The compiler emits companion ownership flags and `drop` calls automatically.
-- **Compile-Time Memory Safety**: Use-after-move, mutating while borrowed, multiple simultaneous `&mut` borrows, and returning references to local stack variables are all rejected before code generation.
-- **Inspectable Output**: Because `kryptc` compiles through standard C99, you can inspect the exact C code generated for any Krypt program using `kryptc emit-c`.
+- **Zero Garbage Collector**: Heap values (`String`, `Vec[T]`, `Box[T]`, `HashMap[K, V]`) are freed deterministically when their owning variable leaves scope. The compiler tracks move state and emits automatic cleanup code.
+- **Compile-Time Memory Safety**: Use-after-move, mutating while borrowed, multiple simultaneous `&mut` borrows, and returning references to local stack variables are all caught by `kryptc` before compilation finishes.
+- **Inspectable Output**: Because `kryptc` lowers Krypt to standard C99, you can run `kryptc emit-c file.kr` at any time to see the exact C structs, vtables, and `drop` logic generated for your program.
 
 ---
 
@@ -69,15 +82,15 @@ Krypt is an **Ahead-of-Time (AOT)** compiled language. Unlike Python, there is n
 
 ### Prerequisites
 
-`kryptc` compiles Krypt programs to C99 and invokes **`gcc`** to produce native executables. Make sure `gcc` is available in your `PATH`:
+`kryptc` compiles Krypt source to ISO C99 and invokes **`gcc`** to build native executables. Make sure `gcc` is installed and available on your `PATH`:
 
-- **Ubuntu / Debian / WSL:** `sudo apt install gcc`
+- **Ubuntu / Debian / WSL:** `sudo apt update && sudo apt install gcc`
 - **macOS:** `xcode-select --install`
-- **Windows:** install MinGW `gcc` (or use WSL)
+- **Windows:** `winget install -e --id BrechtSanders.WinLibs.POSIX.UCRT` or `scoop install gcc` (or run inside WSL)
 
 ### Option A: One-Line Installer (Recommended — Only `gcc` Required)
 
-The installer downloads the latest prebuilt binary from [GitHub Releases](https://github.com/syedaakibhossain-prog/KRYPT/releases), sets up your `PATH`, and checks for `gcc`:
+The installer downloads the latest prebuilt binary from [GitHub Releases](https://github.com/syedaakibhossain-prog/KRYPT/releases), adds it to your `PATH`, and verifies `gcc`:
 
 **Linux / macOS / WSL:**
 ```bash
@@ -97,7 +110,7 @@ kryptc --version
 
 ### Option B: Manual Archive Download (No Rust Required)
 
-Download the release archive for your OS from [GitHub Releases (`v0.3.5`)](https://github.com/syedaakibhossain-prog/KRYPT/releases/tag/v0.3.5):
+Download the prebuilt archive for your platform from [GitHub Releases (`v0.3.5`)](https://github.com/syedaakibhossain-prog/KRYPT/releases/tag/v0.3.5):
 
 | Platform | Archive |
 |----------|---------|
@@ -122,48 +135,57 @@ kryptc.exe --help
 
 ### Option C: Install from Source with Cargo
 
+If you have the Rust toolchain (`cargo` + `rustc`) installed:
+
 ```bash
 # Install directly from GitHub
 cargo install --git https://github.com/syedaakibhossain-prog/KRYPT.git --tag v0.3.5
 
-# Or build from a local clone
-cargo build --release
+# Or clone and install locally
+git clone https://github.com/syedaakibhossain-prog/KRYPT.git
+cd KRYPT
+cargo install --path .
 ```
 
-### CLI Commands
+To upgrade an existing Cargo installation later, re-run the same command with `--force` (or pull and `cargo install --path . --force`).
+
+### CLI Commands Reference
 
 | Command | Description |
 |---------|-------------|
-| `kryptc init [name]` | Scaffolds a new Krypt project (`krypt.toml`, `src/main.kr`, `.gitignore`) |
+| `kryptc init [name]` | Scaffolds a new project (`krypt.toml`, `src/main.kr`, `.gitignore`) |
 | `kryptc check [file.kr]` | Type-checks and borrow-checks `<file.kr>` (or `krypt.toml` entry if omitted) |
-| `kryptc emit-c [file.kr] [-o out.c]` | Prints or writes the generated C99 source code |
+| `kryptc emit-c [file.kr] [-o out.c]` | Prints or writes the generated ISO C99 source code |
 | `kryptc build [file.kr] [-o out]` | Compiles to a native executable via `gcc` (linking `krypt.toml` libs/flags) |
 | `kryptc run [file.kr]` | Compiles to a temporary native binary and runs it immediately |
-| `kryptc test [file.kr]` | Compiles and runs all `@test` functions |
-| `kryptc fmt [file.kr] [--check]` | Formats `.kr` source files (or checks formatting in CI) |
-| `kryptc lsp` | Runs the built-in Language Server Protocol server over stdio |
+| `kryptc test [file.kr]` | Compiles and runs all `@test` functions in the file/project |
+| `kryptc fmt [file.kr] [--check]` | Formats `.kr` files (4-space indent + spacing); `--check` exits `1` if unformatted |
+| `kryptc lsp` | Starts the built-in Language Server Protocol server over `stdin`/`stdout` |
 | `kryptc --version` (`-V`) | Prints the installed `kryptc` version |
 
-During compiler development you can also invoke commands directly through Cargo:
+During compiler development inside the repository, invoke commands through Cargo with `--`:
 
 ```bash
 cargo run -- run examples/v02_showcase.kr
 cargo run -- check examples/ownership.kr
-cargo run -- emit-c examples/shapes.kr -o shapes.c
+cargo run -- test examples/hashmap_and_tests.kr
+cargo run -- fmt --check examples/dyn_traits.kr
 ```
 
 ---
 
 ## 3. Getting Started: Hello, World!
 
-Create a file named `hello.kr`:
+Let's write, check, compile, and run your first Krypt program.
+
+### Step 1: Write `hello.kr`
 
 ```krypt
 def main():
     println("Hello, Krypt!")
 ```
 
-Run it:
+### Step 2: Run It
 
 ```bash
 kryptc run hello.kr
@@ -175,14 +197,31 @@ Output:
 Hello, Krypt!
 ```
 
-### Entry Point Rules
+### Step 3: Build a Standalone Binary or Inspect the C Output
 
-- Every runnable executable must define a `main` function with no parameters.
-- `main` may return `()` (implicit when `-> Type` is omitted), `i32`, `i64`, or `Result[()/i32/i64, str/String]` (which prints `Error: ...` to `stderr` and exits with status `1` on `Err`):
+```bash
+# Type-check and borrow-check only (fast feedback)
+kryptc check hello.kr
+
+# Build a native executable named 'hello' (or 'hello.exe' on Windows)
+kryptc build hello.kr -o hello
+./hello
+
+# Inspect the generated ISO C99
+kryptc emit-c hello.kr
+```
+
+### Entry Point (`main`) Rules
+
+Every executable program must define a `main` function taking zero parameters. It may return:
+
+1. **`()`** (unit — simply omit `-> Type`; exits with code `0`)
+2. **`i32` or `i64`** (used directly as the process exit status)
+3. **`Result[(), str]`, `Result[(), String]`, `Result[i32/i64, str/String]`** — on `Ok(...)` exits with `0` (or the integer code); on `Err(msg)` prints `Error: <msg>` to `stderr` and exits with `1`
 
 ```krypt
 def main() -> i64:
-    println("Exiting with status 0")
+    println("Everything succeeded!")
     return 0
 ```
 
@@ -192,35 +231,46 @@ def main() -> i64:
 
 ### Indentation & Blocks
 
-Krypt uses Python-style indentation rather than curly braces `{}`:
+Krypt uses Python-style significant indentation rather than curly braces `{}`:
 
-- Blocks start after a colon `:` and a newline.
-- Use **spaces** (4 spaces per level is recommended). **Tabs are rejected** by the lexer to prevent mixed-indentation bugs.
-- Every dedent must align with an enclosing block's indentation level.
-- Blank lines and `#` comment-only lines are ignored for indentation.
-- Inside parentheses `(...)` and brackets `[...]`, newlines and indentation are ignored so long signatures or calls can span multiple lines cleanly.
+- **Colons start blocks**: Any `def`, `struct`, `enum`, `trait`, `impl`, `if`, `elif`, `else`, `while`, `for`, `match`, `case`, `extern "C"`, or `unsafe` header ends with `:` followed by a newline and an indented body.
+- **Spaces only**: Use spaces consistently (**4 spaces** per level is standard, and enforced by `kryptc fmt`). **Tab characters are rejected** by the lexer to eliminate hidden indentation mismatches.
+- **Matching dedents**: Every dedent must return to an exact enclosing indentation level.
+- **Comments and blank lines**: Ignored by indentation tracking.
+- **Implicit line continuation**: Inside `(...)` and `[...]`, newlines and indentation are ignored so long function signatures, vector literals, or chained calls can span multiple lines cleanly:
+
+```krypt
+def create_point(
+    x: f64,
+    y: f64,
+) -> Point:
+    return Point(
+        x: x,
+        y: y,
+    )
+```
 
 ### Comments
 
-Single-line comments start with `#`:
+Single-line comments begin with `#` and run until the end of the line:
 
 ```krypt
-# This is a comment
-let x = 42  # Inline comment
+# Top-level comment
+let port = 8080  # Inline comment
 ```
 
-### Literals
+### Literals & String Escapes
 
-| Kind | Examples | Default Type |
-|------|----------|--------------|
-| Decimal integer | `0`, `42`, `1_000_000` | `i64` (or inferred from context) |
-| Hex / Binary integer | `0xFF`, `0b1010_0101` | `i64` (or inferred from context) |
-| Floating-point | `3.14`, `0.5`, `1_000.25` | `f64` (or inferred as `f32`) |
+| Kind | Examples | Default Inferred Type |
+|------|----------|-----------------------|
+| Decimal integer | `0`, `42`, `1_000_000` | `i64` (or adapts to annotated integer type) |
+| Hex / Binary integer | `0xFF`, `0xDEAD_BEEF`, `0b1010_0101` | `i64` (or adapts to annotated integer type) |
+| Floating-point | `3.14`, `0.5`, `1_000.25` | `f64` (or adapts to `f32` when annotated) |
 | Boolean | `true`, `false` | `bool` |
 | String slice | `"hello\nworld"`, `"quote: \""` | `str` |
 | Unit | `()` | `()` |
 
-Supported string escape sequences: `\n`, `\r`, `\t`, `\\`, `\"`, `\0`.
+Supported escape sequences inside `"..."` string literals: `\n` (newline), `\r` (carriage return), `\t` (tab), `\\` (backslash), `\"` (double quote), and `\0` (null byte).
 
 ### Reserved Keywords
 
@@ -235,114 +285,145 @@ true    false   as      unsafe  extern  import
 
 ## 5. Variables, Mutability, and Types
 
-### Bindings (`let` and `let mut`)
+### Variables: `let` (Immutable) vs `let mut` (Mutable)
 
-Variables are **immutable by default**, following Rust:
+Bindings are **immutable by default**. This prevents accidental state modification and makes code easier to reason about:
 
 ```krypt
 def main():
-    let x = 10            # Immutable, inferred as i64
-    let pi: f64 = 3.14159 # Explicit type annotation
+    let max_retries = 3          # Immutable i64 (inferred)
+    let timeout: f64 = 2.5       # Explicit type annotation
+    let small: i32 = 100         # Adapts literal 100 to i32
 
-    let mut count = 0     # Mutable binding
-    count += 1
-    println("count = {}", count)
+    let mut attempts = 0         # Mutable binding
+    attempts += 1
+    println("attempts = {}/{}", attempts, max_retries)
 ```
 
-Attempting to reassign an immutable `let` variable produces a compile-time error:
+Trying to assign to an immutable `let` binding fails at compile time with an actionable hint:
 
 ```text
-error: cannot assign to immutable variable 'x'
-  help: declare it with 'let mut x'
+error: cannot assign to immutable variable 'max_retries'
+  help: declare it with 'let mut max_retries'
 ```
 
-### Primitive & Built-in Types
+### Type Inference
 
-| Type | Description | Size / C99 Type | Copy? |
-|------|-------------|-----------------|-------|
-| `i8`, `i16`, `i32`, `i64`, `isize` | Signed integers | `int8_t` .. `int64_t`, `ptrdiff_t` | Yes |
+- Local `let` variables infer their type from their initializer (`let count = 10` -> `i64`, `let name = String.from("Krypt")` -> `String`).
+- Type annotations are **required** on function parameters (`x: i64`), struct/enum fields, and whenever an initializer is ambiguous on its own (such as empty `Vec`: `let mut xs: Vec[i64] = []`, `HashMap.new()`, or `None` outside a `-> Option[T]` return).
+
+### Complete Type Reference
+
+Every type in Krypt falls into one of two ownership categories: **`Copy`** (duplicating the value is a cheap bitwise copy) or **`Move`** (assigning or passing by value transfers ownership).
+
+| Type | Meaning | C99 Representation | Copy? |
+|------|---------|--------------------|-------|
+| `i8`, `i16`, `i32`, `i64`, `isize` | Signed integers (`i64` = default) | `int8_t` .. `int64_t`, `ptrdiff_t` | Yes |
 | `u8`, `u16`, `u32`, `u64`, `usize` | Unsigned integers | `uint8_t` .. `uint64_t`, `size_t` | Yes |
-| `f32`, `f64` | IEEE-754 floats | `float`, `double` | Yes |
+| `f32`, `f64` | IEEE-754 floats (`f64` = default) | `float`, `double` | Yes |
 | `bool` | Boolean (`true` / `false`) | `bool` | Yes |
-| `str` | Immutable string slice | `const char*` | Yes |
-| `String` | Owned, growable heap string | `KryptString` | **No** (Moves) |
-| `()` | Unit (empty value / void) | `void` | Yes |
+| `str` | Immutable string slice/literal | `const char*` | Yes |
+| `String` | Owned heap-allocated UTF-8 string | `KryptString` | **No** (Moves) |
+| `()` | Unit (void / empty tuple) | `void` | Yes |
 | `&T` | Shared immutable reference | `const T*` | Yes |
 | `&mut T` | Exclusive mutable reference | `T*` | **No** (Moves) |
 | `*T`, `*mut T` | Raw pointers (deref requires `unsafe:`) | `const T*`, `T*` | Yes |
-| `Vec[T]` | Growable heap array | `Vec_T` | **No** (Moves) |
-| `&[T]` | Borrowed contiguous slice | `Slice_T` | Yes |
-| `Box[T]` | Owned heap allocation | `T*` (`Box_T`) | **No** (Moves) |
-| `HashMap[K, V]` | Open-addressed hash table | `HashMap_K_V` | **No** (Moves) |
-| `fn(T1, T2) -> R` | First-class function / closure | `Fn_...` (fat ptr) | Yes |
-| `Option[T]` | Optional value (`Some(v)` / `None`) | Tagged struct | If `T` is `Copy` |
-| `Result[T, E]` | Success or error (`Ok(v)` / `Err(e)`) | Tagged union | If `T` and `E` are `Copy` |
+| `Vec[T]` | Growable heap-allocated array | `Vec_...` | **No** (Moves) |
+| `&[T]` | Borrowed read-only slice view | `Slice_...` | Yes |
+| `Box[T]` | Owned single-value heap pointer | `T*` | **No** (Moves) |
+| `HashMap[K, V]` | Open-addressed hash table | `HashMap_...` | **No** (Moves) |
+| `fn(A, B) -> R` | First-class function / closure | `{ call, env }` fat struct | Yes |
+| `&dyn Trait`, `&mut dyn Trait` | Trait object fat pointer | `{ data*, vtable* }` | Yes (`&`) / No (`&mut`) |
+| `Option[T]` | Optional (`Some(v)` / `None`) | Tagged struct | If `T` is `Copy` |
+| `Result[T, E]` | Outcome (`Ok(v)` / `Err(e)`) | Tagged union | If `T` and `E` are `Copy` |
+| `struct` / `enum` | User-defined product/sum types | C `struct` / tagged `struct` | **No** (Moves) |
 
 ---
 
 ## 6. Operators & Type Casting
 
-### Precedence (Lowest to Highest)
+### Operator Precedence (Lowest to Highest)
 
-1. Logical OR: `or`
-2. Logical AND: `and`
-3. Comparisons: `==`, `!=`, `<`, `<=`, `>`, `>=`
-4. Addition / Subtraction: `+`, `-`
-5. Multiplication / Division / Remainder: `*`, `/`, `%`
-6. Type Cast: `as`
-7. Unary: `-`, `not`, `&`, `&mut`, `*` (dereference)
-8. Postfix: calls `f(...)`, field access `x.y`, method calls `x.m(...)`
+| Precedence | Operators | Description |
+|------------|-----------|-------------|
+| 1 (lowest) | `or` | Short-circuiting logical OR |
+| 2 | `and` | Short-circuiting logical AND |
+| 3 | `==`, `!=`, `<`, `<=`, `>`, `>=` | Equality & ordering comparisons |
+| 4 | `+`, `-` | Addition, subtraction |
+| 5 | `*`, `/`, `%` | Multiplication, division, remainder |
+| 6 | `as` | Explicit type conversion |
+| 7 | `-x`, `not x`, `&x`, `&mut x`, `*x` | Unary negation, logical NOT, borrow, deref |
+| 8 (highest) | `f(...)`, `a.b`, `a.m(...)`, `arr[i]`, `expr?` | Calls, fields, methods, indexing, `?` |
 
-> **Note:** Krypt uses `and`, `or`, `not` (like Python) instead of `&&`, `||`, `!`.
+> **Python-style logic:** Use `and`, `or`, and `not` instead of `&&`, `||`, and `!`. Logical operators require `bool` operands.
 
-### Explicit Casting (`as`)
+### Explicit Type Casting (`as`)
 
-Krypt performs **no implicit numeric conversions**. Use `as` to convert between numeric types (or `bool` to numeric):
+Krypt **never** silently converts between numeric types (like `i32` -> `i64` or `i64` -> `f64`). Always make conversions explicit with `as`:
 
 ```krypt
+def average(sum: i64, count: i64) -> f64:
+    return (sum as f64) / (count as f64)
+
 def main():
-    let a: i32 = 10
+    let a: i32 = 25
     let b: i64 = a as i64
-    let f: f64 = (b as f64) / 4.0
-    println("f = {}", f)
+    let flag: i64 = true as i64  # bool -> integer (1 or 0)
+    println("avg = {}, flag = {}", average(b, 4), flag)
 ```
 
 ### Compound Assignment
 
-Mutable bindings (and `&mut` dereferences) support `=`, `+=`, `-=`, `*=`, `/=`:
+Mutable variables, struct fields, indexed `Vec` slots, and dereferenced `&mut` / `*mut` pointers support `=`, `+=`, `-=`, `*=`, and `/=`:
 
 ```krypt
-let mut total = 100
-total -= 25
-total *= 2
+let mut score = 10
+score += 5
+score *= 2
 ```
 
 ---
 
 ## 7. Functions
 
-Functions are declared with `def`. Parameters always require explicit types, and return types use `-> Type` (omitted when returning `()`):
+Declare functions with `def`. Parameters require explicit types; return types follow `->` (omit `-> Type` when the function returns `()`).
 
 ```krypt
-def add(a: i64, b: i64) -> i64:
-    return a + b
+def square(n: i64) -> i64:
+    return n * n
 
-def log_value(label: str, val: i64):
-    println("{}: {}", label, val)
+def greet(name: str):
+    println("Hello, {}!", name)
+```
+
+### Recursion & Definition Order
+
+Functions can be defined in any order inside a file and can call each other recursively. Krypt scans all top-level `struct`, `enum`, `trait`, `impl`, and `def` signatures before checking function bodies.
+
+```krypt
+def main():
+    println("fib(8) = {}", fib(8))
+
+def fib(n: i64) -> i64:
+    if n <= 1:
+        return n
+    return fib(n - 1) + fib(n - 2)
 ```
 
 ### Mutable Parameters
 
-Function parameters are immutable by default. Prefix a parameter with `mut` to allow reassigning it inside the function body:
+Parameters are immutable bindings inside the function body unless prefixed with `mut`. Note that `mut x: i64` mutates the local copy inside the function—to mutate a caller's variable in place, pass `&mut T` (covered in Chapter 12).
 
 ```krypt
-def clamp_positive(mut n: i64) -> i64:
+def clamp_non_neg(mut n: i64) -> i64:
     if n < 0:
         n = 0
     return n
 ```
 
-Functions may be defined in any order inside a file; Krypt resolves all top-level definitions in a pre-pass before checking function bodies.
+### Return Path Checking
+
+If a function declares `-> Type` (anything other than `()`), Krypt verifies that **every** control-flow path ends in a `return` (or diverges). Missing a return in an `else` branch produces a compile-time error.
 
 ---
 
@@ -350,264 +431,356 @@ Functions may be defined in any order inside a file; Krypt resolves all top-leve
 
 ### `if` / `elif` / `else`
 
-Conditions must evaluate to `bool` (there is no implicit truthiness on integers or strings):
+Conditions must evaluate strictly to `bool` (integers and strings are **not** implicitly truthy):
 
 ```krypt
-def classify(n: i64) -> str:
-    if n < 0:
-        return "negative"
-    elif n == 0:
-        return "zero"
+def grade(score: i64) -> str:
+    if score >= 90:
+        return "A"
+    elif score >= 80:
+        return "B"
+    elif score >= 70:
+        return "C"
     else:
-        return "positive"
+        return "F"
 ```
 
 ### `while` Loops
 
+Repeat a block while a `bool` condition holds:
+
 ```krypt
-let mut i = 1
-while i <= 5:
-    println("i = {}", i)
-    i += 1
+let mut n = 1
+while n < 100:
+    n *= 2
+println("first power >= 100 is {}", n)
 ```
 
-### `for` Range Loops
+### `for` Loops (Ranges & Collections)
 
-Iterate over integer (`i64`) ranges using `..` (exclusive end) or `..=` (inclusive end):
+Iterate over integer ranges (`start..end` exclusive, `start..=end` inclusive) or directly over `Vec[T]` and `&[T]` elements:
 
 ```krypt
-# Prints 0, 1, 2, 3, 4
+# Exclusive range: 0, 1, 2, 3, 4
 for i in 0..5:
-    println("{}", i)
+    println("index = {}", i)
 
-# Prints 1, 2, 3, 4, 5
+# Inclusive range: 1, 2, 3, 4, 5
 for i in 1..=5:
-    println("{}", i)
+    println("step = {}", i)
+
+# Collection iteration
+let primes = [2, 3, 5, 7]
+for p in primes:
+    println("prime = {}", p)
 ```
 
-Both `break` and `continue` are supported inside `while` and `for` loops.
+### `break` and `continue`
+
+Both `while` and `for` loops support `break` (exit loop immediately) and `continue` (skip to next iteration). Krypt automatically cleans up any loop-local owned values before jumping.
 
 ---
 
 ## 9. Structs & Enums
 
-### Structs
+### Structs (Product Types)
 
-Define product types with `struct` and construct them with **named fields**:
+Define a `struct` to group related fields. Construct instances using **parentheses with named field arguments**: `StructName(field: val, ...)`:
 
 ```krypt
-struct Point:
-    x: f64
-    y: f64
+struct User:
+    name: String
+    age: i64
+    active: bool
 
-def distance_sq(p: &Point) -> f64:
-    return p.x * p.x + p.y * p.y
+def birthday(u: &mut User):
+    u.age += 1
 
 def main():
-    let mut p = Point(x: 3.0, y: 4.0)
-    p.x = 6.0
-    println("dist^2 = {}", distance_sq(&p))
+    let mut alice = User(name: String.from("Alice"), age: 29, active: true)
+    birthday(&mut alice)
+    println("age = {}", alice.age)
 ```
 
-> **Note:** In v0.1, user-defined `struct` and `enum` values use **move semantics** by default. Pass `&Point` or `&mut Point` when you want to read or mutate without transferring ownership.
+> **Note:** Structs are **move types** by default. Pass `&User` when reading or `&mut User` when modifying fields so the caller keeps ownership. Accessing a field through `&User` or `&mut User` (`u.age`) auto-dereferences cleanly.
 
-### Enums (Tagged Unions)
+### Enums (Tagged Unions / Algebraic Data Types)
 
-Enums support unit variants and tuple-data variants:
+Enums let a value be one of several distinct variants, optionally carrying typed payload fields:
 
 ```krypt
-enum Shape:
-    Circle(f64)
-    Rect(f64, f64)
-    Dot
+enum Event:
+    Start
+    Resize(i64, i64)
+    Message(String)
+
+def main():
+    let e1 = Event.Start
+    let e2 = Resize(1920, 1080)          # Unqualified variant constructor
+    let e3 = Event.Message(String.from("ready"))
 ```
 
-You can construct variants either directly or qualified by the enum name:
-
-```krypt
-let c = Circle(3.0)
-let r = Shape.Rect(4.0, 5.0)
-let d = Shape.Dot
-```
+Payload-free variants can be written as `Event.Start` (or unqualified inside `match`), and tuple variants can be constructed either as `Event.Resize(w, h)` or `Resize(w, h)`.
 
 ---
 
 ## 10. Pattern Matching (`match`)
 
-`match` inspects a value (or a `&` reference to one) across ordered `case` arms:
+`match` branches cleanly on enum variants, `Option[T]`, `Result[T, E]`, integers, booleans, and strings:
 
 ```krypt
-def describe_shape(s: &Shape):
-    match s:
-        case Circle(radius):
-            println("Circle with radius {}", radius)
-        case Rect(w, h):
-            println("Rectangle {} x {}", w, h)
-        case Dot:
-            println("A single point")
+enum Command:
+    Quit
+    Move(i64, i64)
+    Echo(str)
+
+def run_cmd(cmd: &Command):
+    match cmd:
+        case Quit:
+            println("Shutting down")
+        case Move(x, y):
+            println("Moving to ({}, {})", x, y)
+        case Echo(text):
+            println("Echo: {}", text)
 ```
 
-### Supported Patterns
+### Supported `case` Patterns
 
-| Pattern | Example | Matches |
-|---------|---------|---------|
-| Variant destructuring | `case Circle(r):`, `case Some(v):`, `case Err(e):` | Enum / `Option` / `Result` variants with payload |
-| Unit variant | `case Dot:`, `case None:` | Payload-free variants |
-| Literal | `case 0:`, `case true:`, `case "quit":` | Integers, booleans, strings |
-| Variable binding | `case other:` | Binds scrutinee to `other` |
+| Pattern Kind | Syntax Example | Matches |
+|--------------|----------------|---------|
+| Variant destructuring | `case Move(x, y):`, `case Some(v):`, `case Err(e):` | Variants carrying payloads |
+| Unit variant | `case Quit:`, `case None:` | Payload-free variants |
+| Literal | `case 0:`, `case true:`, `case "help":` | Exact integer, bool, or `str` values |
+| Variable binding | `case code:` | Matches anything and binds value to `code` |
 | Wildcard | `case _:` | Matches anything without binding |
 
-Matching on a variable **borrows** it rather than moving it, so the value remains usable after `match`.
+### Key Behavior: `match` Borrows Variables
+
+Matching on a variable **borrows** it rather than moving it, so non-`Copy` structs or enums remain valid after the `match` block (if payload bindings are copied or borrowed as references):
+
+```krypt
+let msg = Ok(42)
+match msg:
+    case Ok(n):
+        println("Got {}", n)
+    case Err(e):
+        println("Failed: {}", e)
+```
 
 ---
 
 ## 11. Error Handling & Nullability (`Option` & `Result`)
 
-Krypt has **no `null` pointer** and **no exceptions**. Use `Option[T]` for optional values and `Result[T, E]` for recoverable errors.
+Krypt has **no `null` pointer** and **no exceptions**. Absence of a value and recoverable errors are modeled directly in the type system:
 
-### `Option[T]`
+- **`Option[T]`**: Either `Some(value)` or `None`.
+- **`Result[T, E]`**: Either `Ok(value)` or `Err(error)`.
+
+### Using `Option[T]`
 
 ```krypt
-def safe_div(a: i64, b: i64) -> Option[i64]:
-    if b == 0:
-        return None
-    return Some(a / b)
+def find_even(nums: &[i64]) -> Option[i64]:
+    for n in nums:
+        if n % 2 == 0:
+            return Some(n)
+    return None
 
 def main():
-    match safe_div(42, 6):
+    let data = [1, 3, 7, 8, 9]
+    match find_even(&data):
         case Some(val):
-            println("Result = {}", val)
+            println("First even = {}", val)
         case None:
-            println("Cannot divide by zero")
+            println("No even number found")
 ```
 
-> When using `None` in a `let` binding, include a type annotation so the compiler knows `T`:
-> `let empty: Option[i64] = None`
+> **Tip:** If you assign `None` directly to a variable without context, add a type annotation so Krypt knows `T`:
+> `let mut cached: Option[i64] = None`
 
-### `Result[T, E]`
+### Using `Result[T, E]`
 
 ```krypt
-def parse_positive(n: i64) -> Result[i64, str]:
-    if n <= 0:
-        return Err("number must be positive")
+def parse_port(n: i64) -> Result[i64, str]:
+    if n < 1 or n > 65535:
+        return Err("port must be between 1 and 65535")
     return Ok(n)
 
 def main():
-    match parse_positive(-5):
-        case Ok(v):
-            println("Valid: {}", v)
+    match parse_port(8080):
+        case Ok(port):
+            println("Listening on {}", port)
         case Err(msg):
-            println("Error: {}", msg)
+            println("Invalid port: {}", msg)
 ```
+
+> **Shortcut:** Inside functions returning `Result` or `Option`, use the postfix `?` operator (Chapter 20) instead of writing verbose `match` boilerplate for every step.
 
 ---
 
 ## 12. Ownership, Borrowing & Memory Management
 
-Krypt enforces Rust-inspired ownership and borrowing rules without requiring explicit lifetime parameters (`'a`) in v0.1.
+Understanding Chapter 12 is the key to mastering Krypt. Every compile-time memory safety check comes down to **three simple rules**:
 
-### 1. Move Semantics vs. `Copy`
+1. **Every owned value has one owner.** Assigning or passing a non-`Copy` value moves ownership to the new binding, and the old binding can no longer be used.
+2. **You can have either many immutable readers (`&T`) OR one mutable writer (`&mut T`), never both at the same time.**
+3. **References cannot outlive the value they point to** (you cannot return `&local` from a function).
 
-- **Copy types** (`i8`..`i64`, `u8`..`u64`, `f32`, `f64`, `bool`, `str`, `&T`) are copied implicitly on assignment or function calls.
-- **Owned / Move types** (`String`, `&mut T`, `struct`, `enum`, and `Option`/`Result` containing non-Copy types) **transfer ownership** when assigned or passed by value:
+### 1. Move Semantics vs `Copy`
+
+Primitive numbers, `bool`, `str`, `&T`, and raw pointers are **`Copy`**. Assigning `let y = x` copies the bits, leaving `x` valid.
+
+Owned heap types (`String`, `Vec[T]`, `Box[T]`, `HashMap[K, V]`), `struct`s, `enum`s, and `&mut T` **Move** on assignment or by-value function call:
 
 ```krypt
-def consume(text: String):
-    println("Consumed: {}", text)
+# BROKEN: 's' is moved into 'consume', then used afterward
+def consume(s: String):
+    println("{}", s)
 
-def main():
+def bad():
     let s = String.from("hello")
     consume(s)
-    # println("{}", s)  <-- COMPILE ERROR: use of moved value 's'
+    # println("{}", s)  # ERROR: use of moved value 's'
 ```
 
-If you still need `s` afterward, either **borrow** it with `&s` or **clone** it with `s.clone()`:
+There are **two ways to fix** this depending on what you want:
+
+- **Option 1 — Borrow with `&s` (Zero copy, preferred):**
+  ```krypt
+  def inspect(s: &String):
+      println("{}", s)
+
+  def good_borrow():
+      let s = String.from("hello")
+      inspect(&s)       # Borrows s without moving it
+      println("{}", s)  # Still valid!
+  ```
+- **Option 2 — Duplicate with `.clone()` (Independent copy):**
+  ```krypt
+  def good_clone():
+      let s = String.from("hello")
+      let copy = s.clone()
+      consume(s)
+      println("{}", copy)  # Independent owner, still valid!
+  ```
+
+If a `let mut` variable has been moved, assigning a brand-new value to it restores ownership:
 
 ```krypt
-let s = String.from("hello")
-let copy = s.clone()
-consume(s)
-println("Still owned: {}", copy)
+let mut name = String.from("first")
+consume(name)
+name = String.from("second")  # Ownership restored!
+println("{}", name)
 ```
 
-If a `let mut` variable was moved, assigning a new value to it restores ownership.
+### 2. Borrowing: Shared (`&T`) vs Exclusive (`&mut T`)
 
-### 2. Borrowing Rules (Aliasing XOR Mutability)
+Think of `&T` like a **read lock** and `&mut T` like an **exclusive write lock**:
 
-- **Shared Borrow (`&x`)**: Read-only access. Any number of `&x` borrows can exist simultaneously, but `x` cannot be mutated or moved while borrowed.
-- **Mutable Borrow (`&mut x`)**: Exclusive read-write access. Requires `x` to be declared `let mut`. Only **one** `&mut x` can be active at a time, and no shared `&x` borrows or direct reads/writes to `x` are permitted while it is active.
+- **Multiple `&T` allowed**: Any number of shared borrows can exist simultaneously while the owner is read-only.
+- **Exclusive `&mut T`**: Requires `let mut`. Only one `&mut T` borrow can exist at a time, and you cannot read, write, move, or take `&T` on the owner while that `&mut` binding is alive.
 
 ```krypt
-def increment(n: &mut i64):
-    *n += 1
+# BROKEN: conflicting &mut and & borrows active in the same scope
+def bad_alias():
+    let mut s = String.from("hi")
+    let r1 = &s
+    # let r2 = &mut s   # ERROR: cannot borrow 's' as mutable while borrowed
+    println("{}", r1)
+```
+
+Scope-based borrowing resolves cleanly when borrows are in sequential scopes or temporary call arguments:
+
+```krypt
+def push_bang(s: &mut String):
+    s.push_str("!")
 
 def main():
-    let mut count = 10
-    increment(&mut count)
-    assert(count == 11, "count should be 11")
+    let mut s = String.from("Krypt")
+    push_bang(&mut s)     # Temporary &mut borrow ends right after the call!
+    println("{}", s)      # Safe to read again
+    push_bang(&mut s)     # Safe to mutably borrow again
 ```
 
-### 3. Branch-Aware Move Safety
+### 3. Branch-Aware Move Checking (`MaybeMoved`)
 
-If a variable is moved inside one branch of an `if` without being moved in all branches, the checker marks it as `MaybeMoved` afterward and prevents accidental use-after-move.
+If a value is moved inside only one arm of an `if`/`else`, Krypt tracks it as `MaybeMoved` after the `if` and refuses to read or move it again unless both branches leave it owned (or you reassign a `let mut` variable):
+
+```krypt
+let s = String.from("data")
+if cond:
+    consume(s)
+# println("{}", s)  # ERROR: 's' may have been moved
+```
 
 ### 4. No Dangling References
 
-Returning a reference (`&x` or `&mut x`) to a local variable from a function is rejected at compile time:
+Returning a reference to a function-local variable is always rejected because the local stack frame disappears when the function returns:
 
 ```krypt
-def dangling() -> &i64:
-    let x = 5
-    return &x   # COMPILE ERROR: cannot return a reference to a local variable
+def bad_ref() -> &i64:
+    let x = 42
+    return &x   # ERROR: cannot return a reference to a local variable
 ```
+
+Instead, return the owned value directly (`def good() -> i64: return 42`).
 
 ### 5. Deterministic RAII Drop
 
-At the end of every lexical block (or before `return`, `break`, or `continue`), Krypt automatically frees any still-owned heap values (`String`, or structs/enums containing `String`). Moved values are skipped automatically via compile-time-emitted ownership flags.
+When any block exits (normally, or via `return`, `break`, `continue`, or `?`), Krypt emits `drop` calls in reverse declaration order for all still-owned variables (`String`, `Vec[T]`, `Box[T]`, `HashMap[K, V]`, and structs/enums containing them). Variables that were moved earlier are automatically skipped using compile-time ownership flags.
 
 ---
 
 ## 13. Strings & Built-in Functions
 
-### `str` vs. `String`
+### Choosing Between `str` and `String`
 
-| Type | Ownership | Allocation | Use Case |
-|------|-----------|------------|----------|
-| `str` | Borrowed / static slice (`Copy`) | Read-only literal or view | Function labels, literals, error messages |
-| `String` | Owned (`Move`, auto-dropped) | Heap buffer (`KryptString`) | Dynamically built or mutated text |
+| Type | Ownership | Backing Memory | Best For |
+|------|-----------|----------------|----------|
+| `str` | `Copy` (immutable slice) | Static literal or borrowed C string | String constants, function params that only inspect text, error messages |
+| `String` | Owned (`Move`, heap-allocated) | Growable `KryptString` buffer | Building/concatenating strings, returning newly allocated text from functions, file contents |
 
-### `String` & `str` Methods
+**Rule of thumb:** Take `str` or `&String` in read-only functions (`def log(msg: str):`), and construct or return `String` when text is loaded at runtime or mutated.
+
+### Converting Between `str` and `String`
+
+```krypt
+let literal: str = "Krypt"
+let mut owned: String = String.from(literal)  # str -> String (heap copy)
+owned.push_str(" Language")
+
+let view: str = owned.as_str()                # String -> str (borrowed view)
+println("{} (len={})", view, owned.len())
+```
+
+### Complete `String` & `str` Method Reference
 
 | Call | Receiver | Return Type | Description |
 |------|----------|-------------|-------------|
 | `String.from(s: str)` | Static | `String` | Allocates an owned `String` from a `str` literal |
 | `s.len()` | `str`, `&str`, `String`, `&String` | `i64` | Returns byte length |
-| `s.as_str()` | `String`, `&String` | `str` | Borrows underlying C string view |
+| `s.as_str()` | `String`, `&String` | `str` | Returns a read-only `str` view |
 | `s.clone()` | `String`, `&String` | `String` | Allocates an independent deep copy |
-| `s.push_str(suffix: str)` | `mut String`, `&mut String` | `()` | Appends `suffix` in place, reallocating if needed |
-| `s.contains(sub)` | `str`, `String`, `&str`, `&String` | `bool` | Returns `true` if `sub` occurs in `s` |
-| `s.starts_with(prefix)` | `str`, `String`, `&str`, `&String` | `bool` | Checks whether `s` starts with `prefix` |
-| `s.ends_with(suffix)` | `str`, `String`, `&str`, `&String` | `bool` | Checks whether `s` ends with `suffix` |
-| `s.trim()` | `str`, `String`, `&str`, `&String` | `String` | Trims leading/trailing ASCII whitespace |
-| `s.split(delim)` | `str`, `String`, `&str`, `&String` | `Vec[String]` | Splits `s` by `delim` into a `Vec[String]` |
+| `s.push_str(suffix: str)` | `mut String`, `&mut String` | `()` | Appends `suffix` in place |
+| `s.contains(sub)` | `str`, `String`, `&str`, `&String` | `bool` | Checks if substring `sub` is present |
+| `s.starts_with(prefix)` | `str`, `String`, `&str`, `&String` | `bool` | Checks leading prefix |
+| `s.ends_with(suffix)` | `str`, `String`, `&str`, `&String` | `bool` | Checks trailing suffix |
+| `s.trim()` | `str`, `String`, `&str`, `&String` | `String` | Returns a new `String` with ASCII whitespace trimmed |
+| `s.split(delim)` | `str`, `String`, `&str`, `&String` | `Vec[String]` | Splits `s` by non-empty delimiter into owned strings |
 
-### Built-in Functions
+### Built-in Console & Assertion Functions
 
-- **`println(...)` / `print(...)`**:
-  - No arguments: `println()` prints a newline.
-  - One argument: prints any primitive, `str`, or `String` (e.g., `println(42)`).
-  - Format string: first argument is a `str` literal with `{}` placeholders:
-    ```krypt
-    println("name={}, score={}", name, score)
-    ```
+- **`print(...)` / `println(...)`**:
+  - `println()` prints an empty newline.
+  - `println(val)` prints any primitive, `str`, or `String`.
+  - `println("x={}, y={}", x, y)` substitutes `{}` placeholders left-to-right.
 - **`assert(cond: bool, msg: str)`**:
-  Aborts with exit code `1` and prints `assertion failed: <msg>` to `stderr` if `cond` is `false`.
+  Checks `cond` at runtime; if `false`, prints `assertion failed: <msg>` to `stderr` and aborts with exit status `1`. Used both in normal code and inside `@test` functions.
 
 ---
 
 ## 14. Compiler Diagnostics & Common Errors
 
-`kryptc` prints source-annotated diagnostics showing the file, line, column, underlined source span, and a fix hint when applicable:
+`kryptc` reports the exact file, line, column, source underline, and (when helpful) a `help:` hint:
 
 ```text
 error: use of moved value 's' (moved at line 7)
@@ -618,118 +791,194 @@ error: use of moved value 's' (moved at line 7)
   help: borrow with '&s' or duplicate with 's.clone()'
 ```
 
-Common error categories:
-1. **Indentation errors**: Mixing tabs with spaces or dedenting to an unknown column.
-2. **Type mismatches**: Passing `i32` where `i64` is expected (use `as` to cast explicitly).
-3. **Immutability errors**: Assigning to a `let` variable or taking `&mut` on an immutable binding.
-4. **Ownership / Borrow errors**: Use-after-move, mutating while shared-borrowed, or creating two active `&mut` references.
-5. **Missing return path**: A function with `-> Type` that doesn't return on every branch.
+### Troubleshooting Guide
+
+| Error Message Pattern | Cause | How to Fix |
+|-----------------------|-------|------------|
+| `tabs are not allowed in indentation` | Mixed tab and space indentation | Replace tabs with 4 spaces (or configure your editor to insert spaces) |
+| `type mismatch: expected 'i64', found 'i32'` | Implicit numeric widening is disallowed | Cast explicitly with `val as i64` |
+| `cannot assign to immutable variable 'x'` | Reassigning or mutating a `let` variable | Declare `let mut x = ...` |
+| `use of moved value 'x'` | Using a non-`Copy` variable after moving it | Borrow with `&x`, clone with `x.clone()`, or take `&T` in the callee |
+| `cannot borrow 'x' as mutable because it is already borrowed` | Active `&x` and `&mut x` overlap | End or drop the shared borrow before taking `&mut x` |
+| `function '...' must return '...' on all control-flow paths` | One `if`/`match` branch omits `return` | Ensure every path returns a matching value |
+| `requires an 'unsafe:' block` | Dereferencing `*T`/`*mut T` or calling `extern "C"` | Wrap the low-level operation inside `unsafe:` |
 
 ---
 
 ## 15. Methods & `impl` Blocks
 
-Attach associated functions and instance methods to any `struct`, `enum`, or primitive type using `impl`:
+Use `impl TypeName:` to attach **associated functions** (constructors/factories) and **methods** to any `struct`, `enum`, or primitive type.
+
+### The Four Method Forms
 
 ```krypt
-struct Counter:
-    value: i64
+struct BankAccount:
+    owner: str
+    balance: i64
 
-impl Counter:
-    # Associated function (no self)
-    def new(start: i64) -> Counter:
-        return Counter(value: start)
+impl BankAccount:
+    # 1. Associated function (called as BankAccount.open(...))
+    def open(owner: str, deposit: i64) -> BankAccount:
+        return BankAccount(owner: owner, balance: deposit)
 
-    # Shared borrow receiver
-    def get(&self) -> i64:
-        return self.value
+    # 2. Shared borrow receiver (read-only)
+    def balance(&self) -> i64:
+        return self.balance
 
-    # Mutable borrow receiver
-    def add(&mut self, delta: i64):
-        self.value += delta
+    # 3. Mutable borrow receiver (mutates in place)
+    def deposit(&mut self, amount: i64):
+        self.balance += amount
 
-    # By-value receiver (moves ownership if non-Copy)
-    def into_value(self) -> i64:
-        return self.value
+    # 4. By-value receiver (consumes / moves self if non-Copy)
+    def close(self) -> i64:
+        return self.balance
+
+def main():
+    let mut acct = BankAccount.open("Aakib", 500)
+    acct.deposit(250)
+    println("balance = {}", acct.balance())
+    let final_cash = acct.close()
+    println("closed with {}", final_cash)
 ```
 
-Inside `impl` and `trait`, `Self` refers to the implementing type.
+Inside `impl` and `trait`, the keyword `Self` refers to the implementing type (for example `def clone(&self) -> Self`).
 
 ---
 
 ## 16. Collections & Memory Primitives (`Vec`, `&[T]`, `Box`, `HashMap`)
 
-### `Vec[T]` (Dynamic Heap Array)
+### `Vec[T]` — Growable Dynamic Arrays
 
-Create vectors with literals (`[1, 2, 3]`), `Vec[T].new()`, or `Vec.new()` (when annotated):
+Create vectors using literals `[1, 2, 3]`, explicit `Vec[T].new()`, or `Vec.new()` (with an annotation):
 
 ```krypt
-let mut nums = [10, 20, 30]
-nums.push(40)
-nums[0] = 5               # Bounds-checked indexing
-let last = nums.pop()     # Returns Option[i64]
-let maybe = nums.get(2)   # Returns Option[i64]
-let borrowed = nums.at(1) # Bounds-checked &T borrow (works for non-Copy elements too)
+def main():
+    let mut nums = [10, 20, 30]
+    nums.push(40)
+    nums[0] = 5                  # Bounds-checked index write
+    println("len = {}, first = {}", nums.len(), nums[0])
+
+    match nums.pop():            # Removes and returns Option[i64]
+        case Some(last):
+            println("popped {}", last)
+        case None:
+            println("empty")
+
+    let maybe = nums.get(1)      # Safe bounds-checked lookup -> Option[i64]
+    let borrowed = nums.at(1)    # Returns &T (works even when T is non-Copy like String!)
 ```
 
-`Vec[T]` is owned and automatically frees its elements and buffer at scope exit.
+> **Important (`[i]` vs `.at(i)`):** Direct indexing `v[i]` copies the element, so it works for `Copy` elements (`i64`, `bool`, `str`, `&T`). For `Vec[String]` or `Vec[MyStruct]`, use `v.at(i)` to get a safe `&String` / `&MyStruct` borrow without moving out of the vector!
 
-### Slices (`&[T]`)
+### `&[T]` — Borrowed Slices
 
-Borrow a read-only view of a `Vec[T]` via `.as_slice()` or `&vec` (when typed `&[T]`):
+A slice `&[T]` is a lightweight, non-owning `{ ptr, len }` view over contiguous elements in a `Vec[T]`. Functions taking `&[T]` can read any vector without copying or taking ownership:
 
 ```krypt
-def sum(xs: &[i64]) -> i64:
+def sum_slice(xs: &[i64]) -> i64:
     let mut total = 0
     for x in xs:
         total += x
     return total
+
+def main():
+    let nums = [1, 2, 3, 4]
+    println("sum via & = {}", sum_slice(&nums))
+    println("sum via method = {}", sum_slice(nums.as_slice()))
 ```
 
-### `Box[T]` (Owned Heap Pointer)
+### `Box[T]` — Single-Value Heap Allocation
 
-Allocate a single value on the heap—ideal for recursive structs like linked lists and trees:
+`Box[T]` places a single value on the heap behind a deterministic owned pointer. Its main use case is **recursive data structures** (like linked lists and trees) whose size wouldn't otherwise be finite on the stack:
 
 ```krypt
-struct Node:
-    val: i64
-    next: Option[Box[Node]]
+enum List:
+    Nil
+    Cons(i64, Box[List])
 
-let b = Box.new(42)
-assert(*b == 42, "deref Box")
-let val = b.into_inner()  # Moves value out and frees the Box
+def sum_list(node: &List) -> i64:
+    match node:
+        case Nil:
+            return 0
+        case Cons(head, tail):
+            return head + sum_list(&*tail)
+
+def main():
+    let b = Box.new(99)
+    assert(*b == 99, "deref Copy Box value")
+    let inner = b.into_inner()   # Unboxes value and frees Box immediately
+    println("unboxed = {}", inner)
 ```
 
-### `HashMap[K, V]` (Hash Table)
+### `HashMap[K, V]` — Fast Key-Value Lookup
 
-An owned hash map supporting integer, `bool`, `str`, and `String` keys:
+`HashMap[K, V]` is an owned open-addressed hash table supporting **integer, `bool`, `str`, and `String`** keys:
 
 ```krypt
-let mut scores: HashMap[str, i64] = HashMap.new()
-scores.insert("alice", 10)
-assert(scores.contains_key("alice"), "key present")
+def main():
+    let mut counts: HashMap[String, i64] = HashMap.new()
+    counts.insert(String.from("krypt"), 1)
+    counts.insert(String.from("rust"), 2)
 
-match scores.get("alice"):
-    case Some(v):
-        println("alice = {}", v)
-    case None:
-        println("not found")
+    # Note: Lookup methods on HashMap[String, V] accept str literals or &String!
+    assert(counts.contains_key("krypt"), "has krypt")
 
-let removed = scores.remove("alice")
+    match counts.get("krypt"):
+        case Some(n):
+            println("krypt count = {}", n)
+        case None:
+            println("missing")
+
+    let removed = counts.remove("rust")  # Returns Option[V]
+    println("remaining len = {}", counts.len())
 ```
 
-For `HashMap[String, V]`, lookup methods (`.get()`, `.contains_key()`, `.remove()`) also accept `str` or `&String` without moving the key.
+| Method | Signature | Notes |
+|--------|-----------|-------|
+| `HashMap[K, V].new()` | `() -> HashMap[K, V]` | Creates an empty map (`let mut m: HashMap[K, V] = HashMap.new()` also works) |
+| `.insert(k, v)` | `(&mut self, K, V) -> ()` | Inserts or overwrites a key-value pair |
+| `.get(k)` | `(&self, K \| str \| &String) -> Option[V]` | Requires `V` to be `Copy` |
+| `.contains_key(k)` | `(&self, K \| str \| &String) -> bool` | Checks key membership |
+| `.remove(k)` | `(&mut self, K \| str \| &String) -> Option[V]` | Removes key and returns old value if present |
+| `.len()` / `.is_empty()` | `(&self) -> i64` / `bool` | Entry count check |
 
 ---
 
-## 17. Traits & Generics
+## 17. Traits, Generics & Dynamic Dispatch (`dyn Trait`)
 
-Define shared behavior with `trait` and implement it with `impl Trait for Type:`. Generic functions, structs, enums, and `impl` blocks are **monomorphized** at compile time with zero runtime overhead:
+### Traits & Static Polymorphism (Generics)
+
+Define shared interfaces with `trait` and implement them for types using `impl TraitName for TypeName:`.
+
+Generic functions (`def f[T: Trait](...)`), structs (`struct Pair[A, B]:`), enums (`enum Either[L, R]:`), and `impl[T]` blocks are **monomorphized** at compile time—`kryptc` generates specialized C code for each concrete type you use, giving zero-overhead static dispatch:
 
 ```krypt
 trait Summarizable:
-    def summary(&self) -> i64
+    def summary(&self) -> str
 
+struct Article:
+    title: str
+
+struct Note:
+    body: str
+
+impl Summarizable for Article:
+    def summary(&self) -> str:
+        return self.title
+
+impl Summarizable for Note:
+    def summary(&self) -> str:
+        return self.body
+
+def print_item[T: Summarizable](item: &T):
+    println("Summary: {}", item.summary())
+```
+
+Multiple bounds on one type parameter are joined with `+`, e.g. `def log_pair[T: Printable + Hashable](x: &T):`.
+
+### Generic Structs & Type Inference
+
+```krypt
 struct Pair[A, B]:
     first: A
     second: B
@@ -738,15 +987,16 @@ impl[A, B] Pair[A, B]:
     def get_first(&self) -> A:
         return self.first
 
-def print_summary[T: Summarizable](item: &T):
-    println("Summary = {}", item.summary())
+def main():
+    let p = Pair(first: 42, second: "answer")
+    println("first = {}, second = {}", p.get_first(), p.second)
 ```
-
-Multiple trait bounds can be combined with `+` (e.g., `[T: Printable + Clone]`).
 
 ### Dynamic Dispatch (`&dyn Trait` / `&mut dyn Trait`)
 
-When you need heterogeneous collections or runtime polymorphism without monomorphizing per concrete type, borrow concrete values behind a trait object reference (`&dyn Trait` or `&mut dyn Trait`):
+Monomorphized `[T: Trait]` works great when every call site knows a single concrete `T`, **but** you cannot store two different struct types (`Server` and `Worker`) in the same `Vec` using static generics alone.
+
+Use a **trait object reference** (`&dyn Trait` or `&mut dyn Trait`) when you want **runtime polymorphism** and heterogeneous collections:
 
 ```krypt
 trait Describable:
@@ -767,25 +1017,39 @@ impl Describable for Worker:
         return "bg-worker"
 
 def inspect(item: &dyn Describable):
-    println("{}", item.describe())
+    println("component: {}", item.describe())
 
 def main():
     let srv = Server(port: 8080)
     let wrk = Worker(id: 1)
-    inspect(&srv)
 
-    let items: Vec[&dyn Describable] = [&srv, &wrk]
-    for it in items:
-        println("{}", it.describe())
+    # Coerces &Server and &Worker automatically to &dyn Describable
+    inspect(&srv)
+    inspect(&wrk)
+
+    # Store mixed concrete types in one Vec!
+    let components: Vec[&dyn Describable] = [&srv, &wrk]
+    for c in components:
+        println("list: {}", c.describe())
 ```
 
-Under the hood, `&dyn Trait` lowers to a compact fat pointer (`{ data*, vtable* }`) in C99. Traits used with `dyn` require object-safe `&self` or `&mut self` methods (no `Self` in method parameters or return types).
+#### Rules for `dyn Trait`
+
+1. **Always behind a reference**: Write `&dyn Trait` (shared) or `&mut dyn Trait` (exclusive mutable). Bare `dyn Trait` values are rejected at compile time.
+2. **Object safety**: Every method in a trait used with `dyn Trait` must take `&self` or `&mut self` and cannot use `Self` in its parameters or return type.
+3. **Mutability respected**: You cannot call an `&mut self` trait method on an immutable `&dyn Trait`, and `&T` cannot coerce to `&mut dyn Trait`.
+4. **Under the hood**: `&dyn Trait` lowers in C99 to a 2-pointer fat pointer `{ void* data; const VTable_Trait* vtable; }` with zero heap allocation.
 
 ---
 
 ## 18. Low-Level Systems & C FFI (`unsafe`, Raw Pointers, `extern "C"`)
 
-Krypt isolates low-level memory operations inside `unsafe:` blocks (or `unsafe def` functions):
+Krypt gives you full C-level control when writing allocators, OS bindings, or hardware drivers, while keeping unsafe operations explicitly isolated inside **`unsafe:`** blocks (or `unsafe def` functions).
+
+### Safe vs Unsafe Operations
+
+- **Safe**: Creating raw pointers (`&x as *T`, `&mut x as *mut T`) and calling `.is_null()`.
+- **Requires `unsafe:`**: Dereferencing `*ptr`, writing `*ptr = value`, pointer arithmetic `ptr.offset(n)`, calling `extern "C"` functions, and calling `unsafe def` functions.
 
 ```krypt
 extern "C":
@@ -796,40 +1060,78 @@ extern "C":
 def main():
     let mut n: i32 = -42
     let p: *mut i32 = &mut n as *mut i32
+
     unsafe:
         *p = abs(*p)
-        let buf = malloc(16 as usize)
-        free(buf)
+        println("abs = {}", *p)
+
+        let buf: *mut u8 = malloc(16 as usize)
+        if not buf.is_null():
+            *buf = 65 as u8
+            let next_byte: *mut u8 = buf.offset(1)
+            *next_byte = 0 as u8
+            free(buf)
 ```
 
-Rules enforced by `kryptc`:
-- Creating raw pointers (`&x as *T`) and calling `.is_null()` are safe.
-- Dereferencing `*ptr`, writing `*ptr = val`, `.offset(n)`, and calling `extern "C"` or `unsafe def` functions require an `unsafe:` block.
+### Writing Safe Abstractions Over `unsafe`
+
+A best practice in systems programming is wrapping `unsafe` blocks inside small helper functions with checked preconditions, so callers remain 100% safe.
+
+### Linking External C Libraries in `krypt.toml`
+
+If you declare functions from `libm`, `sqlite3`, `SDL2`, or your own `.c`/`.a` library in `extern "C":`, configure `[build]` in `krypt.toml` (`libs = ["m"]`, `cc_flags = ["-O2"]`) and `kryptc build` / `kryptc run` passes `-lm` to `gcc` automatically.
 
 ---
 
 ## 19. Modules & `krypt.toml` Projects
 
-### Multi-file Imports
+### Organizing Multi-File Code (`import`)
 
-Split code across `.kr` files and import with `import`:
+Split larger programs across multiple `.kr` files and load them using `import`:
 
-```krypt
-import math          # Resolves math.kr or math/mod.kr
-import utils.helpers # Resolves utils/helpers.kr
-
-def main():
-    println("{}", math.add(2, 3))
+```text
+my_app/
+├── krypt.toml
+└── src/
+    ├── main.kr
+    ├── math.kr
+    └── utils/
+        └── mod.kr
 ```
 
-### `krypt.toml` Manifest
+`import` resolves modules relative to the current file's directory or the entry directory, searching `<segment>.kr` or `<segment>/mod.kr`. The last segment of the import path acts as the namespace prefix when calling functions:
 
-Run `kryptc init my_app` to scaffold a project:
+```krypt
+# src/math.kr
+def add(a: i64, b: i64) -> i64:
+    return a + b
+```
+
+```krypt
+# src/main.kr
+import math
+import utils   # Resolves src/utils/mod.kr
+
+def main():
+    println("sum = {}", math.add(10, 32))
+```
+
+### Scaffolding & Configuring a Package (`krypt.toml`)
+
+Create a new project anywhere:
+
+```bash
+kryptc init my_app
+cd my_app
+kryptc run
+```
+
+Generated `krypt.toml`:
 
 ```toml
 [package]
 name = "my_app"
-version = "0.3.0"
+version = "0.1.0"
 entry = "src/main.kr"
 
 [build]
@@ -837,7 +1139,7 @@ libs = ["m"]
 cc_flags = ["-O2"]
 ```
 
-Inside a project directory, run `kryptc check`, `kryptc build`, or `kryptc run` without needing to pass a file path.
+Inside any directory (or subdirectory) containing `krypt.toml`, you can run `kryptc check`, `kryptc build`, `kryptc run`, `kryptc test`, and `kryptc fmt` with no file argument—`kryptc` automatically finds your manifest and entry point.
 
 ---
 
@@ -845,56 +1147,76 @@ Inside a project directory, run `kryptc check`, `kryptc build`, or `kryptc run` 
 
 ### The `?` Error Propagation Operator
 
-Use `?` on `Result[T, E]` or `Option[T]` inside a function returning a compatible `Result` or `Option` to unwrap the success value or return early on `Err` / `None`:
+Writing `match` around every fallible `Result` or `Option` call gets repetitive quickly. Appending `?` automatically:
+- **Unwraps `Ok(val)` / `Some(val)`** and yields `val`, OR
+- **Early-returns `Err(e)` / `None`** from the enclosing function (cleaning up all owned locals before returning!).
+
+```krypt
+import std.fs
+import std.env
+import std.io
+
+def count_lines(path: &String) -> Result[i64, str]:
+    let content = std.fs.read_to_string(path)?
+    let lines = content.split("\n")
+    return Ok(lines.len())
+
+def main() -> Result[(), str]:
+    let args = std.env.args()
+    if args.len() < 2:
+        std.io.eprintln("usage: count_lines <file>")
+        return Err("missing file argument")
+
+    let path = args.at(1)
+    if not std.fs.exists(path):
+        return Err("file does not exist")
+
+    let n = count_lines(path)?
+    println("lines = {}", n)
+    return Ok(())
+```
+
+### Standard Library Modules
+
+Import standard modules explicitly at the top of your file (e.g. `import std.fs`). Calls work both qualified (`std.fs.exists(...)`) and by short module name (`fs.exists(...)`).
+
+#### `std.fs` (Filesystem)
+
+| Function | Signature | Description |
+|----------|-----------|-------------|
+| `std.fs.read_to_string(path)` | `(str \| &String) -> Result[String, str]` | Reads entire file contents into an owned `String` |
+| `std.fs.write_file(path, text)` | `(str \| &String, str \| &String) -> Result[(), str]` | Creates or overwrites a file |
+| `std.fs.exists(path)` | `(str \| &String) -> bool` | Checks whether `path` exists and is readable |
+
+#### `std.io` (Standard Input & Error Output)
+
+| Function | Signature | Description |
+|----------|-----------|-------------|
+| `std.io.read_line()` | `() -> Result[String, str]` | Reads one line from `stdin` (strips trailing `\n`/`\r\n`) |
+| `std.io.eprintln(...)` | `(...) -> ()` | Prints formatted output with `{}` placeholders to `stderr` + newline |
+| `std.io.eprint(...)` | `(...) -> ()` | Prints formatted output to `stderr` without a newline |
+
+#### `std.env` (CLI Arguments & Environment Variables)
+
+| Function | Signature | Description |
+|----------|-----------|-------------|
+| `std.env.args()` | `() -> Vec[String]` | Returns CLI arguments (`args.at(0)` is the executable path) |
+| `std.env.var(name)` | `(str \| &String) -> Option[String]` | Reads an environment variable if set |
+
+### Built-in `@test` Runner (`kryptc test`)
+
+Mark zero-parameter functions returning `()` or `Result[(), str/String]` with `@test` and execute them with `kryptc test`:
 
 ```krypt
 import std.fs
 
-def load_config(path: str) -> Result[i64, str]:
-    let text = std.fs.read_to_string(path)?
-    return Ok(text.len())
-
-def main() -> Result[(), str]:
-    let bytes = load_config("krypt.toml")?
-    println("Config bytes = {}", bytes)
-    return Ok(())
-```
-
-### `std.fs` (Filesystem)
-
-| Function | Signature | Description |
-|----------|-----------|-------------|
-| `std.fs.read_to_string(path)` | `(str \| &String) -> Result[String, str]` | Reads a file into an owned `String` |
-| `std.fs.write_file(path, content)` | `(str \| &String, str \| &String) -> Result[(), str]` | Writes text to a file (creating or overwriting) |
-| `std.fs.exists(path)` | `(str \| &String) -> bool` | Checks if a file exists and is readable |
-
-### `std.io` (Standard Input & Error Output)
-
-| Function | Signature | Description |
-|----------|-----------|-------------|
-| `std.io.read_line()` | `() -> Result[String, str]` | Reads a line from `stdin` (strips trailing `\n`/`\r\n`) |
-| `std.io.eprintln(...)` | `(...) -> ()` | Prints formatted output with `{}` placeholders to `stderr` + newline |
-| `std.io.eprint(...)` | `(...) -> ()` | Prints formatted output to `stderr` without a newline |
-
-### `std.env` (Process Arguments & Environment)
-
-| Function | Signature | Description |
-|----------|-----------|-------------|
-| `std.env.args()` | `() -> Vec[String]` | Returns command-line arguments (`args.at(0)` is the executable) |
-| `std.env.var(name)` | `(str \| &String) -> Option[String]` | Reads an environment variable if present |
-
-### Built-in `@test` Runner (`kryptc test`)
-
-Mark zero-parameter functions (returning `()` or `Result[(), str/String]`) with `@test` and execute them with `kryptc test`:
-
-```krypt
 @test
-def test_math():
-    assert(2 + 2 == 4, "basic arithmetic")
+def test_arithmetic():
+    assert(2 + 2 == 4, "addition works")
 
 @test
-def test_fallible() -> Result[(), str]:
-    let _text = std.fs.read_to_string("krypt.toml")?
+def test_read_manifest() -> Result[(), str]:
+    let _txt = std.fs.read_to_string("krypt.toml")?
     return Ok(())
 ```
 
@@ -902,9 +1224,9 @@ def test_fallible() -> Result[(), str]:
 
 ## 21. Closures, Function Types & Higher-Order Methods
 
-### Function Types (`fn(...) -> ...`) & Lambdas (`|...| ...`)
+### First-Class Functions (`fn(...) -> ...`) & Closures (`|...| ...`)
 
-Pass named functions (`def`) or inline closures (`|x| expr`) as first-class values:
+Pass named functions (`def`) or inline anonymous closures (`|args| expr`) as values:
 
 ```krypt
 def double(x: i64) -> i64:
@@ -914,35 +1236,82 @@ def apply(f: fn(i64) -> i64, val: i64) -> i64:
     return f(val)
 
 def main():
+    # Named function passed directly as fn(i64) -> i64
     assert(apply(double, 21) == 42, "named fn")
 
+    # Inline closure capturing an outer variable
     let factor = 3
     let scale: fn(i64) -> i64 = |x: i64| x * factor
     println("scaled = {}", scale(7))
 ```
 
-Closures may capture outer `Copy` values (`i64`, `bool`, `str`, `&T`) by value on the stack with zero heap allocation. To guarantee memory safety without a GC, closures that capture local variables cannot be returned from their enclosing function.
+Closure parameter and return types can often be omitted when passed directly to `apply`, `.map()`, or `.filter()`.
+
+### Capture Safety Rules
+
+- Closures capture outer **`Copy`** variables (`i64`, `f64`, `bool`, `str`, `&T`) by value on the stack with **zero heap allocation**.
+- Capturing non-`Copy` values (`String`, `Vec[T]`, `struct`) by move into a closure is disallowed at compile time (`cannot capture non-Copy variable`).
+- To guarantee stack safety without a garbage collector, closures that capture local variables cannot be `return`ed from their enclosing function.
 
 ### Higher-Order Methods on `Vec[T]` & `&[T]`
 
-| Method | Signature | Description |
-|--------|-----------|-------------|
-| `.map(f)` | `fn(T) -> U` → `Vec[U]` | Transforms each element into a new `Vec[U]` |
-| `.filter(pred)` | `fn(T) -> bool` → `Vec[T]` | Keeps elements where `pred` returns `true` |
-| `.any(pred)` | `fn(T) -> bool` → `bool` | Short-circuiting check if any element matches |
-| `.all(pred)` | `fn(T) -> bool` → `bool` | Short-circuiting check if all elements match |
-| `.for_each(f)` | `fn(T) -> ()` → `()` | Calls `f` for every element |
+| Method | Callback Type | Return Type | Description |
+|--------|---------------|-------------|-------------|
+| `.map(f)` | `fn(T) -> U` | `Vec[U]` | Transforms every element into a new `Vec[U]` |
+| `.filter(pred)` | `fn(T) -> bool` | `Vec[T]` | Keeps elements where `pred` returns `true` |
+| `.any(pred)` | `fn(T) -> bool` | `bool` | Returns `true` on the first element matching `pred` |
+| `.all(pred)` | `fn(T) -> bool` | `bool` | Returns `true` if every element matches `pred` |
+| `.for_each(f)` | `fn(T) -> ()` | `()` | Executes `f` once per element |
 
 ```krypt
-let nums = [1, 2, 3, 4, 5]
-let evens = nums.filter(|x| x % 2 == 0).map(|x| x * 10)
+def main():
+    let nums = [1, 2, 3, 4, 5, 6]
+    let offset = 10
+    let result = nums
+        .filter(|x| x % 2 == 0)
+        .map(|x| x + offset)
+
+    assert(result.len() == 3, "3 even elements")
+    assert(result.any(|x| x == 14), "contains 14")
+    assert(result.all(|x| x > 10), "all > 10")
+    result.for_each(|x| println("{}", x))
 ```
 
 ---
 
-## 22. Complete Examples & Roadmap
+## 22. Tooling (`kryptc fmt` & `kryptc lsp`), Examples & Roadmap
 
-### Complete Example: Ownership, Borrowing & ADTs
+### Source Formatter (`kryptc fmt`)
+
+Keep your codebase clean and CI-verified with Krypt's zero-config formatter:
+
+- Normalizes CRLF to LF and strips trailing whitespace
+- Enforces 4-space indentation levels
+- Standardizes spacing around operators (`->`, `=>`, `=`, `+=`), commas, and colons while preserving strings and `#` comments verbatim
+- Verifies lexical validity before and after formatting
+
+```bash
+# Format one file or directory in place
+kryptc fmt src/main.kr
+kryptc fmt examples/
+
+# Format all .kr files in a krypt.toml project
+kryptc fmt
+
+# CI check mode (prints files needing formatting and exits with status 1)
+kryptc fmt --check examples/dyn_traits.kr
+```
+
+### Built-in Language Server (`kryptc lsp`)
+
+`kryptc lsp` starts a zero-dependency Language Server Protocol server speaking JSON-RPC 2.0 (`Content-Length` framing) over standard I/O:
+
+- **`textDocument/publishDiagnostics`**: Real-time lexing, parsing, type checking, and borrow checking errors with spans and `help:` hints on `didOpen`, `didChange`, and `didSave`.
+- **`textDocument/hover`**: Inspects inferred types of expressions, `let` bindings, function signatures, structs, enums, and traits under the cursor.
+
+### Complete Runnable Example
+
+Putting ownership, structs, enums, `match`, methods, and formatting together:
 
 ```krypt
 struct User:
@@ -953,8 +1322,9 @@ enum Status:
     Active(i64)
     Banned(str)
 
-def bonus(u: &mut User, amount: i64):
-    u.score += amount
+impl User:
+    def give_bonus(&mut self, amount: i64):
+        self.score += amount
 
 def report(st: &Status):
     match st:
@@ -965,11 +1335,11 @@ def report(st: &Status):
 
 def main() -> i64:
     let mut greeting = String.from("Welcome")
-    greeting.push_str(", Aakib!")
+    greeting.push_str(", Krypt developer!")
     println("{}", greeting)
 
     let mut user = User(name: "Aakib", score: 100)
-    bonus(&mut user, 50)
+    user.give_bonus(50)
     println("{} now has {} points", user.name, user.score)
 
     let st = Status.Active(user.score)
@@ -977,7 +1347,8 @@ def main() -> i64:
     return 0
 ```
 
-Look at the other runnable examples in [`examples/`](examples/):
+### Official Examples Index ([`examples/`](examples/))
+
 - [`examples/hello.kr`](examples/hello.kr) — Recursion, `for` ranges, `Option[i64]`, `match`
 - [`examples/ownership.kr`](examples/ownership.kr) — `String`, `&String`, `&mut String`, `.clone()`, move semantics
 - [`examples/shapes.kr`](examples/shapes.kr) — `struct`, `enum`, `Result[f64, str]`, pattern destructuring
@@ -985,17 +1356,8 @@ Look at the other runnable examples in [`examples/`](examples/):
 - [`examples/file_tool.kr`](examples/file_tool.kr) — `std.fs`, `std.io`, `std.env`, `?` error propagation, and `Result` `main()`
 - [`examples/hashmap_and_tests.kr`](examples/hashmap_and_tests.kr) — `HashMap[K, V]`, string helpers, and `@test` functions
 - [`examples/closures_and_hof.kr`](examples/closures_and_hof.kr) — `fn(...)` types, capturing closures, `.map()`, `.filter()`, `.any()`, `.all()`
-- [`examples/dyn_traits.kr`](examples/dyn_traits.kr) — `dyn Trait` fat-pointer vtable dispatch and `Vec[&dyn Trait]`
+- [`examples/dyn_traits.kr`](examples/dyn_traits.kr) — `&dyn Trait` fat-pointer vtable dispatch and `Vec[&dyn Trait]`
 - [`examples/modules_demo/`](examples/modules_demo/) — Multi-file `import` + `krypt.toml` project
-
-### Formatting & Language Server (`kryptc fmt` & `kryptc lsp`)
-
-- **Formatter (`kryptc fmt`)**: Normalizes indentation to 4 spaces, strips trailing whitespace, standardizes operator/comma/colon spacing, and preserves strings and `#` comments (`--check` exits non-zero if changes are needed):
-  ```bash
-  kryptc fmt src/main.kr
-  kryptc fmt --check examples/dyn_traits.kr
-  ```
-- **Built-in LSP (`kryptc lsp`)**: Starts a zero-dependency Language Server over standard I/O (`textDocument/publishDiagnostics` and type/signature `textDocument/hover` for IDE integrations).
 
 ### Planned Roadmap (Beyond v0.3.5)
 
