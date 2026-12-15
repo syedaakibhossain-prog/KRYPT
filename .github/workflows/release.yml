@@ -54,3 +54,15 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: ${{ matrix.artifact }}.${{ matrix.archive }}
+
+  vsix:
+    name: Release VS Code Extension (.vsix)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build .vsix package
+        run: python3 editors/vscode-krypt/package_vsix.py
+      - name: Upload .vsix asset
+        uses: softprops/action-gh-release@v2
+        with:
+          files: editors/vscode-krypt/krypt-lang-*.vsix

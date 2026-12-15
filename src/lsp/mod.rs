@@ -49,6 +49,7 @@ impl LspServer {
                                     Json::Num(1.0, "1".to_string()),
                                 ),
                                 ("hoverProvider".to_string(), Json::Bool(true)),
+                                ("documentFormattingProvider".to_string(), Json::Bool(true)),
                             ]),
                         ),
                         (
@@ -138,6 +139,14 @@ impl LspServer {
                     outbound.push(json_rpc_response(&req_id, result));
                 }
             }
+            "textDocument/formatting" => {
+                if let Some(req_id) = id {
+                    let result = self
+                        .compute_formatting(params)
+                        .unwrap_or(Json::Arr(Vec::new()));
+                    outbound.push(json_rpc_response(&req_id, result));
+                }
+            }
             _ => {
                 if let Some(req_id) = id {
                     outbound.push(json_rpc_error(&req_id, -32601, "Method not found"));
@@ -169,6 +178,42 @@ impl LspServer {
                 ),
             ]),
         )]))
+    }
+
+    fn compute_formatting(&self, params: Option<&Json>) -> Option<Json> {
+        let p = params?;
+        let uri = p.get("textDocument")?.get("uri")?.as_str()?;
+        let text = self.docs.get(uri)?;
+        let formatted = crate::fmt::format_source(text).ok()?;
+        let (end_line, end_char) = offset_to_lsp_pos(text, text.len());
+        Some(Json::Arr(vec![Json::Obj(vec![
+            (
+                "range".to_string(),
+                Json::Obj(vec![
+                    (
+                        "start".to_string(),
+                        Json::Obj(vec![
+                            ("line".to_string(), Json::Num(0.0, "0".to_string())),
+                            ("character".to_string(), Json::Num(0.0, "0".to_string())),
+                        ]),
+                    ),
+                    (
+                        "end".to_string(),
+                        Json::Obj(vec![
+                            (
+                                "line".to_string(),
+                                Json::Num(end_line as f64, end_line.to_string()),
+                            ),
+                            (
+                                "character".to_string(),
+                                Json::Num(end_char as f64, end_char.to_string()),
+                            ),
+                        ]),
+                    ),
+                ]),
+            ),
+            ("newText".to_string(), Json::Str(formatted)),
+        ])]))
     }
 }
 

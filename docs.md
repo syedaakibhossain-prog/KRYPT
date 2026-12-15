@@ -1345,6 +1345,8 @@ kryptc fmt --check examples/dyn_traits.kr
 - `kryptc` automatically detects math (`std.ml`, `Tensor`, `Tape`) and thread (`parallel:` / `spawn` / `Channel` / `Mutex`) usage and links `-lm` and `-pthread` when invoking `gcc`.
 - **`textDocument/publishDiagnostics`**: Real-time lexing, parsing, type checking, and borrow checking errors with spans and `help:` hints on `didOpen`, `didChange`, and `didSave` (including resolving local sibling module `import`s for `file://` workspaces).
 - **`textDocument/hover`**: Inspects inferred types of expressions, `let` bindings, function signatures, structs, enums, and traits under the cursor.
+- **`textDocument/formatting`**: Formats `.kr` documents in memory using `kryptc fmt`.
+- **VS Code Extension ([`editors/vscode-krypt/`](editors/vscode-krypt/README.md))**: Packages syntax highlighting, indentation rules, `kryptc lsp` diagnostics/hover/formatting, and Run/Test commands into an installable `.vsix`.
 
 ### Complete Runnable Example
 
@@ -1400,7 +1402,7 @@ def main() -> i64:
 
 ### Planned Roadmap (Beyond v0.4.0)
 
-- **v0.5**: Direct native backend option (Cranelift / LLVM) alongside C99 output, macro system, and full VS Code LSP client wiring.
+- **v0.5**: Direct native backend option (Cranelift / LLVM) alongside C99 output and macro system.
 
 ---
 

@@ -77,7 +77,7 @@ cargo test
 
 ## Editor Support (VS Code)
 
-Install syntax highlighting and `.kr` indentation rules from [`editors/vscode-krypt/`](editors/vscode-krypt/README.md).
+Install the `.vsix` extension (syntax highlighting, live `kryptc lsp` diagnostics & hover, `kryptc fmt` formatting, and Run/Test commands) from [`editors/vscode-krypt/`](editors/vscode-krypt/README.md).
 
 ## Documentation & Layout
 

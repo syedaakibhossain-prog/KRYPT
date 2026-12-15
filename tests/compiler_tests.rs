@@ -781,11 +781,21 @@ fn lsp_initialize_diagnostics_and_hover() {
     assert!(!exit);
     assert_eq!(init_resp.len(), 1);
     assert!(init_resp[0].contains("hoverProvider"));
+    assert!(init_resp[0].contains("documentFormattingProvider"));
 
-    let valid_doc = r#"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///test.kr","text":"def main():\n    let count = 42\n    println(\"{}\", count)\n"}}}"#;
+    let valid_doc = r#"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///test.kr","text":"def main():\n    let count=42\n    println(\"{}\", count)\n"}}}"#;
     let (diags_ok, _) = srv.handle_message(valid_doc);
     assert_eq!(diags_ok.len(), 1);
     assert!(diags_ok[0].contains("\"diagnostics\":[]"));
+
+    let fmt_req = r#"{"jsonrpc":"2.0","id":3,"method":"textDocument/formatting","params":{"textDocument":{"uri":"file:///test.kr"}}}"#;
+    let (fmt_resp, _) = srv.handle_message(fmt_req);
+    assert_eq!(fmt_resp.len(), 1);
+    assert!(
+        fmt_resp[0].contains("let count = 42"),
+        "unexpected formatting response: {}",
+        fmt_resp[0]
+    );
 
     // Hover on `count` (line 1, character 9)
     let hover_req = r#"{"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{"textDocument":{"uri":"file:///test.kr"},"position":{"line":1,"character":9}}}"#;

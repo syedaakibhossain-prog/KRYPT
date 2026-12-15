@@ -1,15 +1,27 @@
 {
   "name": "krypt-lang",
   "displayName": "Krypt Language",
-  "description": "Syntax highlighting and editor support for the Krypt systems programming language (.kr)",
+  "description": "Syntax highlighting, live LSP diagnostics, hover types, formatting, and Run/Test commands for the Krypt systems programming language (.kr)",
   "version": "0.4.0",
   "publisher": "krypt-lang",
+  "license": "MIT",
+  "icon": "icon.png",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/syedaakibhossain-prog/KRYPT"
+  },
   "engines": {
     "vscode": "^1.75.0"
   },
   "categories": [
-    "Programming Languages"
+    "Programming Languages",
+    "Formatters",
+    "Linters"
   ],
+  "activationEvents": [
+    "onLanguage:krypt"
+  ],
+  "main": "./extension.js",
   "contributes": {
     "languages": [
       {
@@ -30,6 +42,64 @@
         "scopeName": "source.krypt",
         "path": "./syntaxes/krypt.tmLanguage.json"
       }
-    ]
+    ],
+    "configuration": {
+      "title": "Krypt",
+      "properties": {
+        "krypt.serverPath": {
+          "type": "string",
+          "default": "",
+          "description": "Path to the kryptc executable (leave blank to auto-detect PATH, workspace target/, or WSL)"
+        },
+        "krypt.useWslFallback": {
+          "type": "boolean",
+          "default": true,
+          "description": "On Windows, automatically use WSL kryptc if no native Windows kryptc.exe is found"
+        },
+        "krypt.lsp.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable live diagnostics, hover type info, and formatting via kryptc lsp"
+        }
+      }
+    },
+    "commands": [
+      {
+        "command": "krypt.runFile",
+        "title": "Krypt: Run Current File",
+        "icon": "$(play)"
+      },
+      {
+        "command": "krypt.testFile",
+        "title": "Krypt: Run Tests in Current File",
+        "icon": "$(beaker)"
+      },
+      {
+        "command": "krypt.checkFile",
+        "title": "Krypt: Check Current File"
+      },
+      {
+        "command": "krypt.formatFile",
+        "title": "Krypt: Format Current File"
+      },
+      {
+        "command": "krypt.restartServer",
+        "title": "Krypt: Restart Language Server"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "krypt.runFile",
+          "when": "resourceLangId == krypt",
+          "group": "navigation"
+        },
+        {
+          "command": "krypt.testFile",
+          "when": "resourceLangId == krypt",
+          "group": "navigation"
+        }
+      ]
+    }
   }
 }

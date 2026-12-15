@@ -103,6 +103,10 @@
           "match": "\\b(String|Option|Result|Vec|Box|HashMap|JoinHandle|Channel|Mutex|Tensor|Tape|Var)\\b"
         },
         {
+          "name": "support.module.std.krypt",
+          "match": "\\bstd\\.(fs|io|env|ml)\\b"
+        },
+        {
           "name": "constant.language.enum.krypt",
           "match": "\\b(Some|None|Ok|Err)\\b"
         }
@@ -146,6 +150,12 @@
     },
     "calls": {
       "patterns": [
+        {
+          "match": "(?<=\\.)([A-Za-z_][A-Za-z0-9_]*)\\s*(?=\\()",
+          "captures": {
+            "1": { "name": "entity.name.function.method.krypt" }
+          }
+        },
         {
           "match": "\\b([A-Za-z_][A-Za-z0-9_]*)\\s*(?=\\()",
           "captures": {
