@@ -72,7 +72,12 @@ impl Diagnostic {
             let carets = "^".repeat(width.min(line_text.len().saturating_sub(caret_offset).max(1)));
             out.push_str(&format!("{} |\n", pad));
             out.push_str(&format!("{} | {}\n", line_num, line_text));
-            out.push_str(&format!("{} | {}{}\n", pad, " ".repeat(caret_offset), carets));
+            out.push_str(&format!(
+                "{} | {}{}\n",
+                pad,
+                " ".repeat(caret_offset),
+                carets
+            ));
         }
 
         if let Some(hint) = &self.hint {
@@ -86,11 +91,7 @@ impl Diagnostic {
 impl fmt::Display for Diagnostic {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.span.line > 0 {
-            write!(
-                f,
-                "{}:{}: {}",
-                self.span.line, self.span.col, self.message
-            )
+            write!(f, "{}:{}: {}", self.span.line, self.span.col, self.message)
         } else {
             write!(f, "{}", self.message)
         }

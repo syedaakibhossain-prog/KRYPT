@@ -54,7 +54,10 @@ impl Checker {
                                 }
                                 _ => {
                                     return Err(Diagnostic::error(
-                                        format!("cannot borrow '{}' as slice '&[{}]'", inner_ty, elem),
+                                        format!(
+                                            "cannot borrow '{}' as slice '&[{}]'",
+                                            inner_ty, elem
+                                        ),
                                         value.span,
                                     ));
                                 }
@@ -135,6 +138,12 @@ impl Checker {
                         }
                         let ty = self.check_expr(expr, Some(&expected))?;
                         self.expect_or_coerce(&expected, &ty, expr.span)?;
+                        if Self::contains_join_handle(&ty) {
+                            return Err(Diagnostic::error(
+                                "cannot return 'JoinHandle' from a function; join it inside its 'parallel:' block",
+                                expr.span,
+                            ));
+                        }
                         if self.expr_has_captures(expr) {
                             return Err(Diagnostic::error(
                                 "cannot return a closure that captures local variables",
@@ -155,7 +164,10 @@ impl Checker {
             }
             StmtKind::Break => {
                 if self.loop_depth == 0 {
-                    return Err(Diagnostic::error("'break' used outside of a loop", stmt.span));
+                    return Err(Diagnostic::error(
+                        "'break' used outside of a loop",
+                        stmt.span,
+                    ));
                 }
                 Ok(true)
             }
@@ -172,6 +184,20 @@ impl Checker {
                 self.unsafe_depth += 1;
                 let res = self.check_block(body);
                 self.unsafe_depth -= 1;
+                res
+            }
+            StmtKind::Parallel { body } => {
+                self.needs_threads = true;
+                let par_depth = self.scopes.len();
+                self.parallel_scopes.push(par_depth);
+                self.parallel_borrows.push(Vec::new());
+                let res = self.check_block(body);
+                if let Some(borrows) = self.parallel_borrows.pop() {
+                    for (vname, is_mut) in borrows {
+                        self.release_borrow(&vname, is_mut);
+                    }
+                }
+                self.parallel_scopes.pop();
                 res
             }
             StmtKind::If {
@@ -446,16 +472,17 @@ impl Checker {
                     let einfo = self.enums.get(ename).cloned().ok_or_else(|| {
                         Diagnostic::error(format!("unknown enum '{}'", ename), span)
                     })?;
-                    let variant = einfo
-                        .variants
-                        .iter()
-                        .find(|v| &v.name == name)
-                        .ok_or_else(|| {
-                            Diagnostic::error(
-                                format!("enum '{}' has no variant '{}'", ename, name),
-                                span,
-                            )
-                        })?;
+                    let variant =
+                        einfo
+                            .variants
+                            .iter()
+                            .find(|v| &v.name == name)
+                            .ok_or_else(|| {
+                                Diagnostic::error(
+                                    format!("enum '{}' has no variant '{}'", ename, name),
+                                    span,
+                                )
+                            })?;
                     if bindings.len() != variant.fields.len() {
                         return Err(Diagnostic::error(
                             format!(
@@ -473,7 +500,10 @@ impl Checker {
                     Ok(())
                 }
                 _ => Err(Diagnostic::error(
-                    format!("variant pattern '{}(...)' does not match '{}'", name, base_ty),
+                    format!(
+                        "variant pattern '{}(...)' does not match '{}'",
+                        name, base_ty
+                    ),
                     span,
                 )),
             },
@@ -509,9 +539,21 @@ impl Checker {
     ) -> Result<(), Diagnostic> {
         let target_ty = match target {
             AssignTarget::Var(name) => {
-                let info = self.lookup_var(name).cloned().ok_or_else(|| {
+                let (info, depth) = self.lookup_var_with_depth(name).ok_or_else(|| {
                     Diagnostic::error(format!("cannot find variable '{}' in scope", name), span)
                 })?;
+                let info = info.clone();
+                if let Some(&par_depth) = self.parallel_scopes.last() {
+                    if Self::contains_join_handle(&info.ty) && depth <= par_depth {
+                        return Err(Diagnostic::error(
+                            format!(
+                                "cannot assign 'JoinHandle' to variable '{}' declared outside 'parallel:'",
+                                name
+                            ),
+                            span,
+                        ));
+                    }
+                }
                 if !info.is_mut {
                     return Err(Diagnostic::error(
                         format!("cannot assign to immutable variable '{}'", name),
@@ -521,7 +563,10 @@ impl Checker {
                 }
                 if info.shared_borrows > 0 || info.mut_borrowed {
                     return Err(Diagnostic::error(
-                        format!("cannot assign to '{}' because it is currently borrowed", name),
+                        format!(
+                            "cannot assign to '{}' because it is currently borrowed",
+                            name
+                        ),
                         span,
                     ));
                 }
@@ -536,7 +581,10 @@ impl Checker {
                     Diagnostic::error(format!("cannot find reference '{}'", name), span)
                 })?;
                 match info.ty {
-                    Type::Ref { is_mut: true, inner } => (*inner).clone(),
+                    Type::Ref {
+                        is_mut: true,
+                        inner,
+                    } => (*inner).clone(),
                     Type::Ref { is_mut: false, .. } => {
                         return Err(Diagnostic::error(
                             format!("cannot assign through immutable reference '&' '{}'", name),
@@ -552,7 +600,10 @@ impl Checker {
                         }
                         (*inner).clone()
                     }
-                    Type::RawPtr { is_mut: true, inner } => {
+                    Type::RawPtr {
+                        is_mut: true,
+                        inner,
+                    } => {
                         if self.unsafe_depth == 0 {
                             return Err(Diagnostic::error(
                                 "dereferencing raw pointer '*mut' requires an 'unsafe:' block",
@@ -686,7 +737,9 @@ impl Checker {
             for (name, pre_state) in pre_scope {
                 if *pre_state == OwnershipState::Owned {
                     if let Some(var) = scope.get(name) {
-                        if let OwnershipState::Moved(mv) | OwnershipState::MaybeMoved(mv) = var.state {
+                        if let OwnershipState::Moved(mv) | OwnershipState::MaybeMoved(mv) =
+                            var.state
+                        {
                             return Err(Diagnostic::error(
                                 format!(
                                     "cannot move outer variable '{}' inside a loop (moved at line {})",
@@ -755,5 +808,4 @@ impl Checker {
             _ => false,
         }
     }
-
 }

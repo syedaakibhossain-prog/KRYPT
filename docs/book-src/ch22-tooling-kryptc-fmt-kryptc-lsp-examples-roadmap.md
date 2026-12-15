@@ -25,7 +25,8 @@ kryptc fmt --check examples/dyn_traits.kr
 
 `kryptc lsp` starts a zero-dependency Language Server Protocol server speaking JSON-RPC 2.0 (`Content-Length` framing) over standard I/O:
 
-- **`textDocument/publishDiagnostics`**: Real-time lexing, parsing, type checking, and borrow checking errors with spans and `help:` hints on `didOpen`, `didChange`, and `didSave`.
+- `kryptc` automatically detects math (`std.ml`, `Tensor`, `Tape`) and thread (`parallel:` / `spawn` / `Channel` / `Mutex`) usage and links `-lm` and `-pthread` when invoking `gcc`.
+- **`textDocument/publishDiagnostics`**: Real-time lexing, parsing, type checking, and borrow checking errors with spans and `help:` hints on `didOpen`, `didChange`, and `didSave` (including resolving local sibling module `import`s for `file://` workspaces).
 - **`textDocument/hover`**: Inspects inferred types of expressions, `let` bindings, function signatures, structs, enums, and traits under the cursor.
 
 ### Complete Runnable Example
@@ -76,8 +77,10 @@ def main() -> i64:
 - [`examples/hashmap_and_tests.kr`](examples/hashmap_and_tests.kr) — `HashMap[K, V]`, string helpers, and `@test` functions
 - [`examples/closures_and_hof.kr`](examples/closures_and_hof.kr) — `fn(...)` types, capturing closures, `.map()`, `.filter()`, `.any()`, `.all()`
 - [`examples/dyn_traits.kr`](examples/dyn_traits.kr) — `&dyn Trait` fat-pointer vtable dispatch and `Vec[&dyn Trait]`
+- [`examples/parallel_demo.kr`](examples/parallel_demo.kr) — Structured concurrency with `parallel:`, `spawn`, `Channel[T]`, and `Mutex[T]`
+- [`examples/ml_training.kr`](examples/ml_training.kr) — Built-in `Tensor`, reverse-mode autograd `Tape`, Adam/SGD training, and `.accuracy()`
 - [`examples/modules_demo/`](examples/modules_demo/) — Multi-file `import` + `krypt.toml` project
 
-### Planned Roadmap (Beyond v0.3.6)
+### Planned Roadmap (Beyond v0.4.0)
 
-- **v0.4**: Direct native backend option (Cranelift / LLVM) alongside C99 output, macro system, and full VS Code LSP client wiring.
+- **v0.5**: Direct native backend option (Cranelift / LLVM) alongside C99 output, macro system, and full VS Code LSP client wiring.

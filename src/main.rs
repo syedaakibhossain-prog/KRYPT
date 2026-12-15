@@ -58,7 +58,11 @@ fn main() {
             eprintln!("error: {}", e);
             process::exit(1);
         }
-        println!("Initialized Krypt project '{}' at {}", proj_name, target_dir.display());
+        println!(
+            "Initialized Krypt project '{}' at {}",
+            proj_name,
+            target_dir.display()
+        );
         return;
     }
 
@@ -103,7 +107,7 @@ fn main() {
             }
         }
         "build" => {
-            let (_, c_code) = match kryptc::compile_file_to_c(&input_path) {
+            let out = match kryptc::compile_file_to_c_full(&input_path) {
                 Ok(res) => res,
                 Err(msg) => {
                     eprint!("{}", msg);
@@ -117,28 +121,44 @@ fn main() {
                     default_exe_path(&input_path)
                 }
             });
-            build_native(&c_code, &exe_path, manifest_opt.as_ref());
+            build_native(
+                &out.c_code,
+                &exe_path,
+                manifest_opt.as_ref(),
+                out.needs_math,
+                out.needs_threads,
+            );
             println!("Built {}", exe_path.display());
         }
         "run" => {
-            let (_, c_code) = match kryptc::compile_file_to_c(&input_path) {
+            let out = match kryptc::compile_file_to_c_full(&input_path) {
                 Ok(res) => res,
                 Err(msg) => {
                     eprint!("{}", msg);
                     process::exit(1);
                 }
             };
-            run_temp_c(&c_code, manifest_opt.as_ref());
+            run_temp_c(
+                &out.c_code,
+                manifest_opt.as_ref(),
+                out.needs_math,
+                out.needs_threads,
+            );
         }
         "test" => {
-            let (_, c_code) = match kryptc::compile_file_to_c_tests(&input_path) {
+            let out = match kryptc::compile_file_to_c_tests_full(&input_path) {
                 Ok(res) => res,
                 Err(msg) => {
                     eprint!("{}", msg);
                     process::exit(1);
                 }
             };
-            run_temp_c(&c_code, manifest_opt.as_ref());
+            run_temp_c(
+                &out.c_code,
+                manifest_opt.as_ref(),
+                out.needs_math,
+                out.needs_threads,
+            );
         }
         other => {
             eprintln!("error: unknown command '{}'", other);
@@ -295,13 +315,14 @@ fn default_exe_path(input: &Path) -> PathBuf {
     out
 }
 
-fn run_temp_c(c_code: &str, manifest: Option<&KryptManifest>) {
-    let temp_exe = env::temp_dir().join(format!(
-        "krypt_run_{}{}",
-        process::id(),
-        exe_suffix()
-    ));
-    build_native(c_code, &temp_exe, manifest);
+fn run_temp_c(
+    c_code: &str,
+    manifest: Option<&KryptManifest>,
+    needs_math: bool,
+    needs_threads: bool,
+) {
+    let temp_exe = env::temp_dir().join(format!("krypt_run_{}{}", process::id(), exe_suffix()));
+    build_native(c_code, &temp_exe, manifest, needs_math, needs_threads);
     let status = Command::new(&temp_exe).status().unwrap_or_else(|e| {
         eprintln!("error: failed to execute '{}': {}", temp_exe.display(), e);
         process::exit(1);
@@ -312,7 +333,13 @@ fn run_temp_c(c_code: &str, manifest: Option<&KryptManifest>) {
     }
 }
 
-fn build_native(c_code: &str, exe_path: &Path, manifest: Option<&KryptManifest>) {
+fn build_native(
+    c_code: &str,
+    exe_path: &Path,
+    manifest: Option<&KryptManifest>,
+    needs_math: bool,
+    needs_threads: bool,
+) {
     let temp_c = env::temp_dir().join(format!("krypt_tmp_{}.c", process::id()));
     if let Err(e) = fs::write(&temp_c, c_code) {
         eprintln!("error: failed to write temporary C file: {}", e);
@@ -321,16 +348,29 @@ fn build_native(c_code: &str, exe_path: &Path, manifest: Option<&KryptManifest>)
 
     let mut cmd = Command::new("gcc");
     cmd.arg("-std=c99").arg("-O2").arg("-Wall");
+    if needs_threads && !cfg!(windows) {
+        cmd.arg("-pthread");
+    }
     if let Some(m) = manifest {
         for flag in &m.cc_flags {
             cmd.arg(flag);
         }
     }
     cmd.arg(&temp_c).arg("-o").arg(exe_path);
+    let mut has_m = false;
     if let Some(m) = manifest {
         for lib in &m.libs {
+            if lib == "m" {
+                has_m = true;
+            }
             cmd.arg(format!("-l{}", lib));
         }
+    }
+    if needs_math && !has_m && !cfg!(windows) {
+        cmd.arg("-lm");
+    }
+    if needs_threads && !cfg!(windows) {
+        cmd.arg("-pthread");
     }
 
     let output = cmd.output();

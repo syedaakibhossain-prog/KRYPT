@@ -22,6 +22,13 @@ impl Checker {
                         expr.span,
                     ));
                 }
+                self.record_spawn_capture(
+                    name,
+                    &ty,
+                    depth,
+                    SpawnCaptureKind::SharedRef,
+                    expr.span,
+                )?;
                 self.record_capture_if_outer(name, &ty, depth, expr.span)?;
                 self.record_expr_type(expr.span, ty.clone());
                 Ok(ty)
@@ -66,7 +73,11 @@ impl Checker {
         }
     }
 
-    pub(super) fn check_expr(&mut self, expr: &Expr, expected: Option<&Type>) -> Result<Type, Diagnostic> {
+    pub(super) fn check_expr(
+        &mut self,
+        expr: &Expr,
+        expected: Option<&Type>,
+    ) -> Result<Type, Diagnostic> {
         let ty = match &expr.kind {
             ExprKind::Int(_) => match expected {
                 Some(exp) if exp.is_integer() => exp.clone(),
@@ -136,12 +147,17 @@ impl Checker {
                     }
                 } else if let Some(ename) = self.variant_to_enum.get(name).cloned() {
                     if let Some(einfo) = self.enums.get(&ename) {
-                        let v = einfo.variants.iter().find(|v| &v.name == name).ok_or_else(|| {
-                            Diagnostic::error(
-                                format!("enum '{}' has no variant '{}'", ename, name),
-                                expr.span,
-                            )
-                        })?;
+                        let v =
+                            einfo
+                                .variants
+                                .iter()
+                                .find(|v| &v.name == name)
+                                .ok_or_else(|| {
+                                    Diagnostic::error(
+                                        format!("enum '{}' has no variant '{}'", ename, name),
+                                        expr.span,
+                                    )
+                                })?;
                         if !v.fields.is_empty() {
                             return Err(Diagnostic::error(
                                 format!(
@@ -242,7 +258,12 @@ impl Checker {
                     let rty = self.check_expr(right, Some(&lty))?;
                     (lty, rty)
                 };
-                self.expect_type(&lty, &rty, right.span)?;
+                let mixed_str_eq = matches!(op, BinaryOp::Eq | BinaryOp::NotEq)
+                    && matches!(peel_ref(&lty), Type::Str | Type::OwnedString)
+                    && matches!(peel_ref(&rty), Type::Str | Type::OwnedString);
+                if !mixed_str_eq {
+                    self.expect_type(&lty, &rty, right.span)?;
+                }
                 match op {
                     BinaryOp::Add
                     | BinaryOp::Sub
@@ -251,7 +272,10 @@ impl Checker {
                     | BinaryOp::Rem => {
                         if !lty.is_numeric() {
                             return Err(Diagnostic::error(
-                                format!("arithmetic operator requires numeric types, found '{}'", lty),
+                                format!(
+                                    "arithmetic operator requires numeric types, found '{}'",
+                                    lty
+                                ),
                                 expr.span,
                             ));
                         }
@@ -264,14 +288,25 @@ impl Checker {
                         lty
                     }
                     BinaryOp::Eq | BinaryOp::NotEq => {
-                        let comparable = lty.is_numeric()
+                        let base_l = peel_ref(&lty);
+                        let is_unit_enum = matches!(
+                            base_l,
+                            Type::Enum(ename)
+                                if self.enums.get(ename).map_or(false, |e| e.variants.iter().all(|v| v.fields.is_empty()))
+                        );
+                        let comparable = mixed_str_eq
+                            || lty.is_numeric()
+                            || is_unit_enum
                             || matches!(
                                 lty,
                                 Type::Bool | Type::Str | Type::OwnedString | Type::RawPtr { .. }
                             );
                         if !comparable {
                             return Err(Diagnostic::error(
-                                format!("cannot compare values of type '{}' with '==' or '!='", lty),
+                                format!(
+                                    "cannot compare values of type '{}' with '==' or '!='",
+                                    lty
+                                ),
                                 expr.span,
                             ));
                         }
@@ -295,7 +330,10 @@ impl Checker {
                     }
                 }
             }
-            ExprKind::Borrow { is_mut, expr: inner } => {
+            ExprKind::Borrow {
+                is_mut,
+                expr: inner,
+            } => {
                 if let Some(Type::Slice(elem)) = expected {
                     if !*is_mut {
                         let inner_ty = self.check_expr_borrow_read(inner)?;
@@ -307,10 +345,7 @@ impl Checker {
                                 return Ok(sl);
                             }
                             return Err(Diagnostic::error(
-                                format!(
-                                    "cannot borrow 'Vec[{}]' as slice '&[{}]'",
-                                    velem, elem
-                                ),
+                                format!("cannot borrow 'Vec[{}]' as slice '&[{}]'", velem, elem),
                                 expr.span,
                             ));
                         }
@@ -321,12 +356,17 @@ impl Checker {
                     }
                 }
                 let inner_ty = match &inner.kind {
-                    ExprKind::Var(name) => self.check_temp_borrow(name, *is_mut, expr.span, inner.span)?,
-                    ExprKind::SelfVal => self.check_temp_borrow("self", *is_mut, expr.span, inner.span)?,
+                    ExprKind::Var(name) => {
+                        self.check_temp_borrow(name, *is_mut, expr.span, inner.span)?
+                    }
+                    ExprKind::SelfVal => {
+                        self.check_temp_borrow("self", *is_mut, expr.span, inner.span)?
+                    }
                     ExprKind::Field { .. } | ExprKind::Deref(_) => {
                         let ty = self.check_expr_borrow_read(inner)?;
                         if *is_mut {
                             self.ensure_mut_receiver(inner, &ty.to_string(), expr.span)?;
+                            self.upgrade_spawn_field_mut_borrow(inner, expr.span)?;
                         }
                         ty
                     }
@@ -343,7 +383,10 @@ impl Checker {
                     Type::Ref { inner: pointee, .. } => {
                         if !pointee.is_copy() {
                             return Err(Diagnostic::error(
-                                format!("cannot move non-Copy type '{}' out of a reference", pointee),
+                                format!(
+                                    "cannot move non-Copy type '{}' out of a reference",
+                                    pointee
+                                ),
                                 expr.span,
                             ));
                         }
@@ -468,9 +511,13 @@ impl Checker {
                 let from_ty = self.check_expr(inner, None)?;
                 let to_ty = self.resolve_type(ty)?;
                 let valid = ((from_ty.is_numeric() || from_ty == Type::Bool) && to_ty.is_numeric())
-                    || (matches!(from_ty, Type::Ref { .. }) && matches!(to_ty, Type::RawPtr { .. }))
+                    || (matches!(from_ty, Type::Ref { .. })
+                        && matches!(to_ty, Type::RawPtr { .. }))
                     || (matches!(from_ty, Type::RawPtr { .. })
-                        && matches!(to_ty, Type::RawPtr { .. } | Type::Usize | Type::U64 | Type::Isize))
+                        && matches!(
+                            to_ty,
+                            Type::RawPtr { .. } | Type::Usize | Type::U64 | Type::Isize
+                        ))
                     || (from_ty.is_integer() && matches!(to_ty, Type::RawPtr { .. }));
                 if !valid {
                     return Err(Diagnostic::error(
@@ -483,6 +530,7 @@ impl Checker {
             ExprKind::Closure { params, ret, body } => {
                 self.check_closure(params, ret.as_ref(), body, expected, None, expr.span)?
             }
+            ExprKind::Spawn(inner) => self.check_spawn_expr(inner, expr.span)?,
             ExprKind::StructInit {
                 name,
                 type_args,
@@ -606,7 +654,9 @@ impl Checker {
             ExprKind::Field { object, field } => {
                 return self.check_field_access(object, field, expr.span, false);
             }
-            ExprKind::Call { callee, args } => self.check_call(callee, args, expected, expr.span)?,
+            ExprKind::Call { callee, args } => {
+                self.check_call(callee, args, expected, expr.span)?
+            }
             ExprKind::MethodCall {
                 receiver,
                 method,
@@ -627,11 +677,14 @@ impl Checker {
         inner_span: Span,
     ) -> Result<Type, Diagnostic> {
         self.ensure_usable(name, borrow_span)?;
-        let info = self.lookup_var(name).cloned().ok_or_else(|| {
-            Diagnostic::error(format!("cannot find variable '{}'", name), borrow_span)
-        })?;
+        let (info, depth) = {
+            let (i, d) = self.lookup_var_with_depth(name).ok_or_else(|| {
+                Diagnostic::error(format!("cannot find variable '{}'", name), borrow_span)
+            })?;
+            (i.clone(), d)
+        };
         if is_mut {
-            if !info.is_mut {
+            if !info.is_mut && !matches!(info.ty, Type::Ref { is_mut: true, .. }) {
                 return Err(Diagnostic::error(
                     format!("cannot borrow immutable variable '{}' as mutable", name),
                     borrow_span,
@@ -655,10 +708,15 @@ impl Checker {
                 borrow_span,
             ));
         }
+        let kind = if is_mut {
+            SpawnCaptureKind::MutRef
+        } else {
+            SpawnCaptureKind::SharedRef
+        };
+        self.record_spawn_capture(name, &info.ty, depth, kind, borrow_span)?;
         self.record_expr_type(inner_span, info.ty.clone());
         Ok(info.ty)
     }
-
 
     pub(super) fn check_field_access(
         &mut self,
@@ -698,7 +756,11 @@ impl Checker {
                 return Ok(ty);
             }
         }
-        if let ExprKind::TypeApp { name: ename, type_args } = &object.kind {
+        if let ExprKind::TypeApp {
+            name: ename,
+            type_args,
+        } = &object.kind
+        {
             if let Some(def) = self.generic_enums.get(ename).cloned() {
                 let vdef = def
                     .variants
@@ -773,5 +835,4 @@ impl Checker {
         self.record_expr_type(expr_span, fty.clone());
         Ok(fty)
     }
-
 }

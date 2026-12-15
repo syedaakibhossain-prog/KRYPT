@@ -1,5 +1,5 @@
-use kryptc::{check_source, compile_to_c};
 use kryptc::project::parse_manifest;
+use kryptc::{check_source, compile_to_c};
 
 #[test]
 fn compiles_hello_with_option_and_for_loop() {
@@ -597,7 +597,8 @@ def main():
 "#;
     let err = check_source(src).expect_err("expected unhashable key error");
     assert!(
-        err.message.contains("must be an integer, bool, str, or String"),
+        err.message
+            .contains("must be an integer, bool, str, or String"),
         "unexpected error: {}",
         err.message
     );
@@ -668,14 +669,16 @@ def main():
 
 #[test]
 fn formats_source_cleanly() {
-    let messy = "def add(a:i64,b:i64)->i64:   \r\n  return a+b  # sum  \r\n\r\n\r\ndef main():\r\n  let xs=[1,2,3]\r\n  println(\"a,b=1\",xs[0])\r\n";
+    let messy = "def add(a:i64,b:i64)->i64:   \r\n  return a+b  # sum  \r\n\r\n\r\ndef main():\r\n  let xs=[1,-2,3]\r\n  let y=xs[0]*4\r\n  println(\"a,b=1\",y)\r\n";
     let formatted = kryptc::fmt::format_source(messy).expect("should format valid krypt source");
     assert!(formatted.contains("def add(a: i64, b: i64) -> i64:"));
-    assert!(formatted.contains("    return a+b  # sum"));
-    assert!(formatted.contains("    let xs = [1, 2, 3]"));
-    assert!(formatted.contains("    println(\"a,b=1\", xs[0])"));
+    assert!(formatted.contains("    return a + b  # sum"));
+    assert!(formatted.contains("    let xs = [1, -2, 3]"));
+    assert!(formatted.contains("    let y = xs[0] * 4"));
+    assert!(formatted.contains("    println(\"a,b=1\", y)"));
     // Idempotent
-    let second = kryptc::fmt::format_source(&formatted).expect("formatted output should remain valid");
+    let second =
+        kryptc::fmt::format_source(&formatted).expect("formatted output should remain valid");
     assert_eq!(formatted, second);
 }
 
@@ -773,7 +776,8 @@ def main():
 #[test]
 fn lsp_initialize_diagnostics_and_hover() {
     let mut srv = kryptc::lsp::LspServer::new();
-    let (init_resp, exit) = srv.handle_message(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#);
+    let (init_resp, exit) =
+        srv.handle_message(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#);
     assert!(!exit);
     assert_eq!(init_resp.len(), 1);
     assert!(init_resp[0].contains("hoverProvider"));
@@ -787,7 +791,11 @@ fn lsp_initialize_diagnostics_and_hover() {
     let hover_req = r#"{"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{"textDocument":{"uri":"file:///test.kr"},"position":{"line":1,"character":9}}}"#;
     let (hover_resp, _) = srv.handle_message(hover_req);
     assert_eq!(hover_resp.len(), 1);
-    assert!(hover_resp[0].contains("i64"), "unexpected hover: {}", hover_resp[0]);
+    assert!(
+        hover_resp[0].contains("i64"),
+        "unexpected hover: {}",
+        hover_resp[0]
+    );
 
     // Invalid code produces diagnostic
     let bad_doc = r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///test.kr"},"contentChanges":[{"text":"def main():\n    let x: i64 = \"oops\"\n"}]}}"#;
@@ -888,9 +896,11 @@ def extract(user: &User) -> String:
 def main():
     return
 "#;
-    let err = check_source(src).expect_err("Test C/H: moving non-Copy field out of &User must fail");
+    let err =
+        check_source(src).expect_err("Test C/H: moving non-Copy field out of &User must fail");
     assert!(
-        err.message.contains("cannot move non-Copy field 'name' out of struct 'User'"),
+        err.message
+            .contains("cannot move non-Copy field 'name' out of struct 'User'"),
         "unexpected error: {}",
         err.message
     );
@@ -942,7 +952,8 @@ def main():
     let u = User(name: String.from("Aakib"))
     u.name.push_str("!")
 "#;
-    let err_var = check_source(src_immut_var).expect_err("mutating field on immutable let binding must fail");
+    let err_var =
+        check_source(src_immut_var).expect_err("mutating field on immutable let binding must fail");
     assert!(
         err_var.message.contains("immutable"),
         "unexpected error: {}",
@@ -1052,7 +1063,8 @@ def main():
 }
 
 fn try_compile_and_run(test_name: &str, src: &str) -> Option<std::process::Output> {
-    let c_code = compile_to_c(src).unwrap_or_else(|e| panic!("{}: compile failed: {}", test_name, e));
+    let c_code =
+        compile_to_c(src).unwrap_or_else(|e| panic!("{}: compile failed: {}", test_name, e));
     let gcc_ok = std::process::Command::new("gcc")
         .arg("--version")
         .output()
@@ -1066,17 +1078,19 @@ fn try_compile_and_run(test_name: &str, src: &str) -> Option<std::process::Outpu
     let exe_suffix = if cfg!(windows) { ".exe" } else { "" };
     let exe_path = std::env::temp_dir().join(format!("krypt_test_{}{}", id, exe_suffix));
     std::fs::write(&c_path, &c_code).expect("write temp c");
-    let cc = std::process::Command::new("gcc")
-        .arg("-std=c99")
+    let mut gcc = std::process::Command::new("gcc");
+    gcc.arg("-std=c99")
         .arg("-O2")
         .arg("-Wall")
         .arg("-Werror=implicit-function-declaration")
         .arg(&c_path)
         .arg("-o")
         .arg(&exe_path)
-        .arg("-lm")
-        .output()
-        .expect("run gcc");
+        .arg("-lm");
+    if !cfg!(windows) {
+        gcc.arg("-pthread");
+    }
+    let cc = gcc.output().expect("run gcc");
     let _ = std::fs::remove_file(&c_path);
     assert!(
         cc.status.success(),
@@ -1122,7 +1136,10 @@ def main():
 "#;
     if let Some(out) = try_compile_and_run("slice_box", src) {
         assert!(out.status.success());
-        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "slice=60 list=6");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).trim(),
+            "slice=60 list=6"
+        );
     }
 }
 
@@ -1147,10 +1164,7 @@ def main():
 "#;
     if let Some(out) = try_compile_and_run("kw_shadow_chain", src) {
         assert!(out.status.success());
-        assert_eq!(
-            String::from_utf8_lossy(&out.stdout).trim(),
-            "shadow 4 8"
-        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "shadow 4 8");
     }
 }
 
@@ -1216,7 +1230,11 @@ def main() -> Result[(), str]:
     if let Some(out) = try_compile_and_run("result_main_err", err_src) {
         assert!(!out.status.success());
         let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(stderr.contains("Error: boom"), "unexpected stderr: {}", stderr);
+        assert!(
+            stderr.contains("Error: boom"),
+            "unexpected stderr: {}",
+            stderr
+        );
     }
 }
 
@@ -1372,7 +1390,412 @@ fn compiles_multi_module_with_colliding_names_and_handles_manifest_quotes() {
     assert!(c.contains("krypt_main"));
 }
 
+#[test]
+fn executes_phase1_consistency_features() {
+    let src = r#"
+enum Color:
+    Red
+    Green
+    Blue
 
+def maybe(flag: bool) -> Option[i64]:
+    if flag:
+        return Some(42)
+    return None
 
+def fallible(flag: bool) -> Result[i64, str]:
+    if flag:
+        return Ok(10)
+    return Err("fail")
 
+def main():
+    let s = String.from("krypt")
+    assert(s == "krypt", "String == str")
+    assert("krypt" == s, "str == String")
+    assert(&s == "krypt", "&String == str")
+    assert(s != "rust", "String != str")
 
+    let c1 = Color.Red
+    let c2 = Color.Green
+    assert(c1 == Color.Red, "unit enum ==")
+    assert(c1 != c2, "unit enum !=")
+
+    assert(maybe(true).is_some(), "is_some")
+    assert(maybe(false).is_none(), "is_none")
+    assert(maybe(true).unwrap_or(0) == 42, "Option unwrap_or some")
+    assert(maybe(false).unwrap_or(99) == 99, "Option unwrap_or none")
+
+    assert(fallible(true).is_ok(), "is_ok")
+    assert(fallible(false).is_err(), "is_err")
+    assert(fallible(true).unwrap_or(0) == 10, "Result unwrap_or ok")
+    assert(fallible(false).unwrap_or(77) == 77, "Result unwrap_or err")
+    println("phase1 ok")
+"#;
+    if let Some(out) = try_compile_and_run("phase1_consistency", src) {
+        assert!(
+            out.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "phase1 ok");
+    }
+}
+
+#[test]
+fn executes_parallel_spawn_channel_and_mutex() {
+    let src = r#"
+def sum_slice(xs: &[i64]) -> i64:
+    let mut total = 0
+    for n in xs:
+        total += n
+    return total
+
+def producer(ch: &Channel[String]):
+    ch.send(String.from("alpha"))
+    ch.send(String.from("beta"))
+    ch.close()
+
+def consumer(ch: &Channel[String]) -> i64:
+    let mut count = 0
+    while true:
+        match ch.recv():
+            case Some(msg):
+                assert(msg.len() > 0, "received non-empty")
+                count += 1
+            case None:
+                break
+    return count
+
+def add_one(v: &mut i64) -> i64:
+    *v += 1
+    return *v
+
+def bump(m: &Mutex[i64], times: i64):
+    for i in 0..times:
+        let _cur = m.with(add_one)
+
+def main():
+    let mut left = [1, 2, 3, 4]
+    let right = [5, 6, 7, 8]
+    let ch: Channel[String] = Channel.new()
+    let mtx = Mutex.new(0)
+
+    let mut s1 = 0
+    let mut s2 = 0
+    let mut msg_count = 0
+
+    parallel:
+        let h1 = spawn sum_slice(&left)
+        let h2 = spawn sum_slice(&right)
+        let hp = spawn producer(&ch)
+        let hc = spawn consumer(&ch)
+        let hm1 = spawn bump(&mtx, 50)
+        let hm2 = spawn bump(&mtx, 50)
+        s1 = h1.join()
+        s2 = h2.join()
+        hp.join()
+        msg_count = hc.join()
+        hm1.join()
+        hm2.join()
+
+    # Left is usable for mutation again after parallel: joins!
+    left.push(100)
+    assert(s1 == 10, "left sum")
+    assert(s2 == 26, "right sum")
+    assert(msg_count == 2, "channel count")
+    assert(mtx.with(|v| *v) == 100, "mutex total")
+    assert(mtx.get() == 100, "mutex get")
+    assert(left.len() == 5, "left mutated after parallel")
+    println("parallel ok")
+"#;
+    if let Some(out) = try_compile_and_run("parallel_spawn_channel_mutex", src) {
+        assert!(
+            out.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "parallel ok");
+    }
+}
+
+#[test]
+fn executes_parallel_auto_join_and_move_capture() {
+    let src = r#"
+def consume_vec(v: Vec[i64]) -> i64:
+    return v.len()
+
+def work(ch: &Channel[i64]):
+    ch.send(7)
+
+def main():
+    let data = [1, 2, 3]
+    let ch: Channel[i64] = Channel.new()
+    parallel:
+        let _h = spawn consume_vec(data)
+        spawn work(&ch)
+    ch.close()
+    assert(ch.recv().unwrap_or(0) == 7, "auto-joined child sent message")
+    println("autojoin ok")
+"#;
+    if let Some(out) = try_compile_and_run("parallel_autojoin", src) {
+        assert!(
+            out.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "autojoin ok");
+    }
+}
+
+#[test]
+fn rejects_unsafe_concurrency_patterns() {
+    // 1. spawn outside parallel:
+    let outside = "def main():\n    let _h = spawn (1 + 2)\n";
+    let err = check_source(outside).expect_err("spawn outside parallel must fail");
+    assert!(err.message.contains("parallel:"));
+
+    // 2. Conflicting &mut across sibling spawns
+    let double_mut = r#"
+def inc(x: &mut i64):
+    *x += 1
+
+def main():
+    let mut n = 0
+    parallel:
+        let _a = spawn inc(&mut n)
+        let _b = spawn inc(&mut n)
+"#;
+    let err = check_source(double_mut).expect_err("two &mut spawns must fail");
+    assert!(err.message.contains("already borrowed"));
+
+    // 3. Mutating while borrowed by parallel spawn
+    let mut_while_par = r#"
+def read_v(v: &Vec[i64]) -> i64:
+    return v.len()
+
+def main():
+    let mut xs = [1, 2]
+    parallel:
+        let _h = spawn read_v(&xs)
+        xs.push(3)
+"#;
+    let err =
+        check_source(mut_while_par).expect_err("mutating outer vec inside parallel must fail");
+    assert!(err.message.contains("borrowed"));
+
+    // 4. Channel containing borrowed references rejected
+    let chan_ref = "def main():\n    let _c: Channel[&i64] = Channel.new()\n";
+    let err = check_source(chan_ref).expect_err("Channel[&T] must fail");
+    assert!(err.message.contains("borrowed references"));
+
+    // 5. Escaping JoinHandle out of parallel: into outer Vec
+    let escape_jh = r#"
+def main():
+    let mut hs: Vec[JoinHandle[i64]] = []
+    parallel:
+        hs.push(spawn (1 + 1))
+"#;
+    let err = check_source(escape_jh).expect_err("pushing JoinHandle to outer Vec must fail");
+    assert!(err.message.contains("outside 'parallel:'"));
+
+    // 6. Use after Move into spawn
+    let move_use = r#"
+def take(s: String) -> i64:
+    return s.len()
+
+def main():
+    let s = String.from("hi")
+    parallel:
+        let _h = spawn take(s)
+    println("{}", s.len())
+"#;
+    let err = check_source(move_use).expect_err("use after move into spawn must fail");
+    assert!(err.message.contains("moved"));
+}
+
+#[test]
+fn executes_tensor_ops_and_persistence() {
+    let dir = std::env::temp_dir();
+    let csv_path = dir.join(format!("krypt_ml_{}.csv", std::process::id()));
+    let bin_path = dir.join(format!("krypt_ml_{}.ktensor", std::process::id()));
+    let csv_str = csv_path.to_string_lossy().replace('\\', "/");
+    let bin_str = bin_path.to_string_lossy().replace('\\', "/");
+
+    std::fs::write(
+        &csv_path,
+        "f1,f2,label\n1.0,2.0,0.0\n3.0,4.0,1.0\n5.0,6.0,0.0\n7.0,8.0,1.0\n",
+    )
+    .expect("write temp csv");
+
+    let src = format!(
+        r#"
+import std.ml
+
+def run_ml() -> Result[(), str]:
+    let a = Tensor.from_vec(2, 2, [1.0, 2.0, 3.0, 4.0])?
+    let b = Tensor.eye(2)
+    let prod = a.matmul(&b).add(&Tensor.ones(2, 2))
+    assert(prod.rows() == 2 and prod.cols() == 2, "matmul shape")
+    assert(prod.at(0, 0) > 1.99 and prod.at(0, 0) < 2.01, "prod(0,0)")
+    assert(prod.at(1, 1) > 4.99 and prod.at(1, 1) < 5.01, "prod(1,1)")
+
+    let mut m = a.clone()
+    m.set(0, 1, 9.0)
+    assert(m.max() > 8.99 and m.min() < 1.01, "min/max")
+
+    let probs = Tensor.from_vec(2, 2, [1.0, 3.0, 4.0, 1.0])?.softmax()
+    let preds = probs.argmax_rows()
+    assert(preds.len() == 2 and preds[0] == 1 and preds[1] == 0, "argmax_rows")
+
+    m.save("{bin}")?
+    let loaded = Tensor.load("{bin}")?
+    assert(loaded.at(0, 1) > 8.99, "loaded tensor value")
+
+    let mut data = std.ml.load_csv("{csv}", true)?
+    assert(data.rows() == 4 and data.cols() == 3, "csv shape")
+    let tr = std.ml.slice_train(&data, 0.5)
+    let te = std.ml.slice_test(&data, 0.5)
+    assert(tr.rows() == 2 and te.rows() == 2, "train/test split")
+    std.ml.standardize(&mut data)
+    assert(data.at(0, 0) < 0.0 and data.at(3, 0) > 0.0, "standardized")
+    return Ok(())
+
+def main() -> i64:
+    match run_ml():
+        case Ok(_):
+            println("tensor ok")
+            return 0
+        case Err(e):
+            println("err: {{}}", e)
+            return 1
+"#,
+        csv = csv_str,
+        bin = bin_str
+    );
+
+    let out = try_compile_and_run("tensor_ops_persistence", &src);
+    let _ = std::fs::remove_file(&csv_path);
+    let _ = std::fs::remove_file(&bin_path);
+    if let Some(o) = out {
+        assert!(
+            o.status.success(),
+            "stdout: {}, stderr: {}",
+            String::from_utf8_lossy(&o.stdout),
+            String::from_utf8_lossy(&o.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "tensor ok");
+    }
+}
+
+#[test]
+fn executes_ml_tape_autograd_training() {
+    let src = r#"
+import std.ml
+
+def train_xor() -> Result[(), str]:
+    let x = Tensor.from_vec(4, 2, [0.0, 0.0,  0.0, 1.0,  1.0, 0.0,  1.0, 1.0])?
+    let y = Tensor.from_vec(4, 1, [0.0, 1.0, 1.0, 0.0])?
+
+    let mut w1 = Tensor.from_vec(2, 4, [0.8, -0.7, 0.5, -0.9,  0.7, 0.8, -0.6, 0.4])?
+    let mut b1 = Tensor.zeros(1, 4)
+    let mut w2 = Tensor.from_vec(4, 1, [0.9, -0.8, 0.7, -0.6])?
+    let mut b2 = Tensor.zeros(1, 1)
+
+    let mut m_w1 = Tensor.zeros(2, 4)
+    let mut v_w1 = Tensor.zeros(2, 4)
+    let mut final_loss = 1.0
+
+    for epoch in 1..401:
+        let mut tape = Tape.new()
+        let vx = tape.input(&x)
+        let vy = tape.input(&y)
+        let vw1 = tape.param(&w1)
+        let vb1 = tape.param(&b1)
+        let vw2 = tape.param(&w2)
+        let vb2 = tape.param(&b2)
+
+        let h = tape.tanh(tape.add_bias(tape.matmul(vx, vw1), vb1))
+        let out = tape.sigmoid(tape.add_bias(tape.matmul(h, vw2), vb2))
+        let loss = tape.mse_loss(out, vy)
+
+        tape.backward(loss)
+        if epoch == 400:
+            let lv = tape.value(loss)
+            final_loss = lv.at(0, 0)
+            let preds = tape.value(out)
+            let acc = std.ml.accuracy(&preds, &y)
+            assert(acc > 0.99, "xor accuracy 100%")
+
+        let gw1 = tape.grad(vw1)
+        std.ml.adam_step(&mut w1, &gw1, &mut m_w1, &mut v_w1, 0.05, epoch)
+        tape.sgd_step(&mut b1, vb1, 0.2)
+        tape.sgd_step(&mut w2, vw2, 0.2)
+        tape.sgd_step(&mut b2, vb2, 0.2)
+
+    assert(final_loss < 0.05, "xor converged")
+
+    # Also test cross_entropy_loss backward pass
+    let mut ce_tape = Tape.new()
+    let logits = Tensor.from_vec(2, 2, [2.0, 0.1,  0.1, 2.0])?
+    let targets = Tensor.from_vec(2, 1, [0.0, 1.0])?
+    let vl = ce_tape.param(&logits)
+    let vt = ce_tape.input(&targets)
+    let ce = ce_tape.cross_entropy_loss(vl, vt)
+    ce_tape.backward(ce)
+    let g = ce_tape.grad(vl)
+    assert(g.at(0, 0) < 0.0 and g.at(1, 1) < 0.0, "ce gradient direction")
+    return Ok(())
+
+def main() -> i64:
+    match train_xor():
+        case Ok(_):
+            println("autograd ok")
+            return 0
+        case Err(e):
+            println("err: {}", e)
+            return 1
+"#;
+    if let Some(o) = try_compile_and_run("ml_tape_autograd", src) {
+        assert!(
+            o.status.success(),
+            "stdout: {}, stderr: {}",
+            String::from_utf8_lossy(&o.stdout),
+            String::from_utf8_lossy(&o.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "autograd ok");
+    }
+}
+
+#[test]
+fn rejects_invalid_ml_calls() {
+    // 1. std.ml without import
+    let unimported = r#"
+def main():
+    let _r = std.ml.load_csv("a.csv", true)
+"#;
+    let err = check_source(unimported).expect_err("std.ml without import must fail");
+    assert!(err.message.contains("not imported"));
+
+    // 2. Tape cannot cross threads in parallel/spawn or Channel
+    let send_tape = r#"
+def touch(t: &Tape) -> i64:
+    return 0
+
+def main():
+    let tape = Tape.new()
+    parallel:
+        let _h = spawn touch(&tape)
+"#;
+    let err = check_source(send_tape).expect_err("Tape cannot cross threads");
+    assert!(err.message.contains("Sync") || err.message.contains("Send"));
+
+    // 3. Cannot mutate immutable Tensor via set() or std.ml.standardize
+    let immut_std = r#"
+import std.ml
+
+def bad(t: &Tensor):
+    std.ml.standardize(&mut *t)
+"#;
+    let err = check_source(immut_std).expect_err("standardize on &Tensor must fail");
+    assert!(err.message.contains("immutable") || err.message.contains("cannot"));
+}

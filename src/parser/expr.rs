@@ -1,10 +1,19 @@
 use crate::token::TokenKind;
 
-use crate::span::Diagnostic;
 use super::*;
+use crate::span::Diagnostic;
 
 impl<'a> Parser<'a> {
     pub(super) fn parse_expr(&mut self) -> Result<Expr, Diagnostic> {
+        if matches!(self.current().kind, TokenKind::Spawn) {
+            let start = self.advance().span;
+            let inner = self.parse_or()?;
+            let span = start.merge(inner.span);
+            return Ok(Expr {
+                kind: ExprKind::Spawn(Box::new(inner)),
+                span,
+            });
+        }
         self.parse_or()
     }
 
@@ -261,11 +270,10 @@ impl<'a> Parser<'a> {
                     }
                 }
                 TokenKind::LParen => {
-                    let is_struct_init = matches!(
-                        expr.kind,
-                        ExprKind::Var(_) | ExprKind::TypeApp { .. }
-                    ) && matches!(self.peek_kind(1), TokenKind::Ident(_))
-                        && matches!(self.peek_kind(2), TokenKind::Colon);
+                    let is_struct_init =
+                        matches!(expr.kind, ExprKind::Var(_) | ExprKind::TypeApp { .. })
+                            && matches!(self.peek_kind(1), TokenKind::Ident(_))
+                            && matches!(self.peek_kind(2), TokenKind::Colon);
 
                     if is_struct_init {
                         let (name, type_args) = match expr.kind {

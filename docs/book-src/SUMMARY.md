@@ -26,6 +26,8 @@
 - [20. Core Standard Library (`std.fs`, `std.io`, `std.env`) & `?` Operator](ch20-core-standard-library-std-fs-std-io-std-env-operator.md)
 - [21. Closures, Function Types & Higher-Order Methods](ch21-closures-function-types-higher-order-methods.md)
 - [22. Tooling (`kryptc fmt` & `kryptc lsp`), Examples & Roadmap](ch22-tooling-kryptc-fmt-kryptc-lsp-examples-roadmap.md)
+- [23. Structured Concurrency (`parallel:`, `spawn`, `Channel[T]`, `Mutex[T]`)](ch23-structured-concurrency-parallel-spawn-channel-t-mutex-t.md)
+- [24. Built-In Machine Learning (`Tensor`, `Tape`/`Var`, `std.ml`)](ch24-built-in-machine-learning-tensor-tape-var-std-ml.md)
 
 # Reference
 

@@ -215,7 +215,10 @@ impl<'a> Lexer<'a> {
             if self.peek() == Some(b'.')
                 && self.peek_next() != Some(b'.')
                 && spaces >= current
-                && matches!(self.tokens.last().map(|t| &t.kind), Some(TokenKind::Newline))
+                && matches!(
+                    self.tokens.last().map(|t| &t.kind),
+                    Some(TokenKind::Newline)
+                )
             {
                 self.tokens.pop();
                 self.at_line_start = false;
@@ -298,7 +301,10 @@ impl<'a> Lexer<'a> {
                         let ch_start = self.pos - 1;
                         let rest = &self.src[ch_start..];
                         let ch = rest.chars().next().ok_or_else(|| {
-                            Diagnostic::error("invalid UTF-8 in string", Span::new(ch_start, self.pos, line, col))
+                            Diagnostic::error(
+                                "invalid UTF-8 in string",
+                                Span::new(ch_start, self.pos, line, col),
+                            )
                         })?;
                         for _ in 1..ch.len_utf8() {
                             self.advance();
@@ -316,17 +322,24 @@ impl<'a> Lexer<'a> {
         let col = self.col;
 
         // Hex or binary integer literal
-        if self.peek() == Some(b'0') && matches!(self.peek_next(), Some(b'x' | b'X' | b'b' | b'B')) {
+        if self.peek() == Some(b'0') && matches!(self.peek_next(), Some(b'x' | b'X' | b'b' | b'B'))
+        {
             self.advance();
             let prefix = self.advance().unwrap();
-            let radix = if prefix == b'x' || prefix == b'X' { 16 } else { 2 };
+            let radix = if prefix == b'x' || prefix == b'X' {
+                16
+            } else {
+                2
+            };
             let mut digits = String::new();
             while let Some(b) = self.peek() {
                 if b == b'_' {
                     self.advance();
                     continue;
                 }
-                if (radix == 16 && b.is_ascii_hexdigit()) || (radix == 2 && (b == b'0' || b == b'1')) {
+                if (radix == 16 && b.is_ascii_hexdigit())
+                    || (radix == 2 && (b == b'0' || b == b'1'))
+                {
                     digits.push(b as char);
                     self.advance();
                 } else {
@@ -340,7 +353,10 @@ impl<'a> Lexer<'a> {
                 ));
             }
             let val = i64::from_str_radix(&digits, radix).map_err(|_| {
-                Diagnostic::error("integer literal out of 64-bit signed range", Span::new(start, self.pos, line, col))
+                Diagnostic::error(
+                    "integer literal out of 64-bit signed range",
+                    Span::new(start, self.pos, line, col),
+                )
             })?;
             return Ok(Token::new(
                 TokenKind::Int(val),
@@ -375,7 +391,10 @@ impl<'a> Lexer<'a> {
                 }
             }
             let val: f64 = buf.parse().map_err(|_| {
-                Diagnostic::error("invalid float literal", Span::new(start, self.pos, line, col))
+                Diagnostic::error(
+                    "invalid float literal",
+                    Span::new(start, self.pos, line, col),
+                )
             })?;
             return Ok(Token::new(
                 TokenKind::Float(val),
@@ -384,7 +403,10 @@ impl<'a> Lexer<'a> {
         }
 
         let val: i64 = buf.parse().map_err(|_| {
-            Diagnostic::error("integer literal out of 64-bit signed range", Span::new(start, self.pos, line, col))
+            Diagnostic::error(
+                "integer literal out of 64-bit signed range",
+                Span::new(start, self.pos, line, col),
+            )
         })?;
         Ok(Token::new(
             TokenKind::Int(val),
@@ -437,6 +459,8 @@ impl<'a> Lexer<'a> {
             "unsafe" => TokenKind::Unsafe,
             "extern" => TokenKind::Extern,
             "import" => TokenKind::Import,
+            "parallel" => TokenKind::Parallel,
+            "spawn" => TokenKind::Spawn,
             _ => TokenKind::Ident(text.to_string()),
         };
 

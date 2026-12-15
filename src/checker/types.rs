@@ -1,4 +1,3 @@
-
 use crate::span::{Diagnostic, Span};
 use crate::types::{EnumInfo, StructInfo, Type, VariantInfo};
 
@@ -159,6 +158,93 @@ impl Checker {
                 self.register_generic_type(&ty);
                 Ok(ty)
             }
+            "JoinHandle" => {
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(
+                        "JoinHandle[...] expects exactly 1 type argument",
+                        span,
+                    ));
+                }
+                let inner = self.resolve_type(&args[0])?;
+                let ty = Type::JoinHandle(Box::new(inner));
+                self.register_generic_type(&ty);
+                Ok(ty)
+            }
+            "Channel" => {
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(
+                        "Channel[...] expects exactly 1 type argument",
+                        span,
+                    ));
+                }
+                let inner = self.resolve_type(&args[0])?;
+                if !self.is_send(&inner) || Self::contains_borrowed_refs(&inner) {
+                    return Err(Diagnostic::error(
+                        format!(
+                            "Channel element type '{}' must be Send and contain no borrowed references",
+                            inner
+                        ),
+                        args[0].span,
+                    ));
+                }
+                let ty = Type::Channel(Box::new(inner));
+                self.register_generic_type(&ty);
+                Ok(ty)
+            }
+            "Mutex" => {
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(
+                        "Mutex[...] expects exactly 1 type argument",
+                        span,
+                    ));
+                }
+                let inner = self.resolve_type(&args[0])?;
+                if !self.is_send(&inner) || Self::contains_borrowed_refs(&inner) {
+                    return Err(Diagnostic::error(
+                        format!(
+                            "Mutex inner type '{}' must be Send and contain no borrowed references",
+                            inner
+                        ),
+                        args[0].span,
+                    ));
+                }
+                let ty = Type::Mutex(Box::new(inner));
+                self.register_generic_type(&ty);
+                Ok(ty)
+            }
+            "Tensor" => {
+                if !args.is_empty() {
+                    return Err(Diagnostic::error(
+                        "Tensor does not take generic arguments",
+                        span,
+                    ));
+                }
+                self.needs_math = true;
+                self.uses_ml = true;
+                Ok(Type::Tensor)
+            }
+            "Tape" => {
+                if !args.is_empty() {
+                    return Err(Diagnostic::error(
+                        "Tape does not take generic arguments",
+                        span,
+                    ));
+                }
+                self.needs_math = true;
+                self.uses_ml = true;
+                Ok(Type::Tape)
+            }
+            "Var" => {
+                if !args.is_empty() {
+                    return Err(Diagnostic::error(
+                        "Var does not take generic arguments",
+                        span,
+                    ));
+                }
+                self.needs_math = true;
+                self.uses_ml = true;
+                Ok(Type::Var)
+            }
             _ if self.generic_structs.contains_key(name) => {
                 let def = self.generic_structs.get(name).unwrap().clone();
                 if args.len() != def.generics.len() {
@@ -234,7 +320,10 @@ impl Checker {
         concrete_args: &[Type],
         span: Span,
     ) -> Result<Type, Diagnostic> {
-        if concrete_args.iter().any(|t| matches!(t, Type::TypeParam(_))) {
+        if concrete_args
+            .iter()
+            .any(|t| matches!(t, Type::TypeParam(_)))
+        {
             return Err(Diagnostic::error(
                 "unresolved type parameter in struct instantiation",
                 span,
@@ -358,6 +447,21 @@ impl Checker {
                 self.register_generic_type(v);
                 self.hashmap_types.insert(((**k).clone(), (**v).clone()));
             }
+            Type::JoinHandle(inner) => {
+                self.needs_threads = true;
+                self.register_generic_type(inner);
+                self.join_handle_types.insert((**inner).clone());
+            }
+            Type::Channel(inner) => {
+                self.needs_threads = true;
+                self.register_generic_type(inner);
+                self.channel_types.insert((**inner).clone());
+            }
+            Type::Mutex(inner) => {
+                self.needs_threads = true;
+                self.register_generic_type(inner);
+                self.mutex_types.insert((**inner).clone());
+            }
             Type::Fn { params, ret } => {
                 for p in params {
                     self.register_generic_type(p);
@@ -365,9 +469,10 @@ impl Checker {
                 self.register_generic_type(ret);
                 self.fn_types.insert(ty.clone());
             }
-            Type::Ref { inner, .. } | Type::RawPtr { inner, .. } => self.register_generic_type(inner),
+            Type::Ref { inner, .. } | Type::RawPtr { inner, .. } => {
+                self.register_generic_type(inner)
+            }
             _ => {}
         }
     }
-
 }

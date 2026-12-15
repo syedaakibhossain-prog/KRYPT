@@ -1,4 +1,4 @@
-# The Krypt Programming Language — Official Documentation (v0.3.6)
+# The Krypt Programming Language — Official Documentation (v0.4.0)
 
 Welcome to **Krypt** (`.kr`) — a statically typed, compiled systems programming language that pairs **Python's clean, indentation-based syntax** with **Rust's ownership, simplified borrowing, algebraic data types, traits, and zero-garbage-collector memory safety**.
 
@@ -30,6 +30,8 @@ Whether you are coming from Python and want native speed and compile-time safety
 20. [Core Standard Library (`std.fs`, `std.io`, `std.env`) & `?` Operator](#20-core-standard-library-stdfs-stdio-stdenv---operator)
 21. [Closures, Function Types & Higher-Order Methods](#21-closures-function-types--higher-order-methods)
 22. [Tooling (`kryptc fmt` & `kryptc lsp`), Examples & Roadmap](#22-tooling-kryptc-fmt--kryptc-lsp-examples--roadmap)
+23. [Structured Concurrency (`parallel:`, `spawn`, `Channel[T]`, `Mutex[T]`)](#23-structured-concurrency-parallel-spawn-channelt-mutext)
+24. [Built-In Machine Learning (`Tensor`, `Tape`/`Var`, `std.ml`)](#24-built-in-machine-learning-tensor-tapevar-stdml)
 
 ---
 
@@ -614,6 +616,14 @@ def main():
 ```
 
 > **Shortcut:** Inside functions returning `Result` or `Option`, use the postfix `?` operator (Chapter 20) instead of writing verbose `match` boilerplate for every step.
+
+### Convenience Methods (`Option` & `Result`)
+
+For quick branching or Copy fallbacks without a full `match`:
+
+- On `Option[T]`: `.is_some() -> bool`, `.is_none() -> bool`, `.unwrap_or(default: T) -> T` (for `Copy` inner types)
+- On `Result[T, E]`: `.is_ok() -> bool`, `.is_err() -> bool`, `.unwrap_or(default: T) -> T` (for `Copy` `Ok` types)
+- String equality (`==` / `!=`) works directly across `str`, `String`, `&String`, and `&str`, and unit-only enums also compare directly with `==` / `!=`.
 
 ---
 
@@ -1332,7 +1342,8 @@ kryptc fmt --check examples/dyn_traits.kr
 
 `kryptc lsp` starts a zero-dependency Language Server Protocol server speaking JSON-RPC 2.0 (`Content-Length` framing) over standard I/O:
 
-- **`textDocument/publishDiagnostics`**: Real-time lexing, parsing, type checking, and borrow checking errors with spans and `help:` hints on `didOpen`, `didChange`, and `didSave`.
+- `kryptc` automatically detects math (`std.ml`, `Tensor`, `Tape`) and thread (`parallel:` / `spawn` / `Channel` / `Mutex`) usage and links `-lm` and `-pthread` when invoking `gcc`.
+- **`textDocument/publishDiagnostics`**: Real-time lexing, parsing, type checking, and borrow checking errors with spans and `help:` hints on `didOpen`, `didChange`, and `didSave` (including resolving local sibling module `import`s for `file://` workspaces).
 - **`textDocument/hover`**: Inspects inferred types of expressions, `let` bindings, function signatures, structs, enums, and traits under the cursor.
 
 ### Complete Runnable Example
@@ -1383,8 +1394,188 @@ def main() -> i64:
 - [`examples/hashmap_and_tests.kr`](examples/hashmap_and_tests.kr) — `HashMap[K, V]`, string helpers, and `@test` functions
 - [`examples/closures_and_hof.kr`](examples/closures_and_hof.kr) — `fn(...)` types, capturing closures, `.map()`, `.filter()`, `.any()`, `.all()`
 - [`examples/dyn_traits.kr`](examples/dyn_traits.kr) — `&dyn Trait` fat-pointer vtable dispatch and `Vec[&dyn Trait]`
+- [`examples/parallel_demo.kr`](examples/parallel_demo.kr) — Structured concurrency with `parallel:`, `spawn`, `Channel[T]`, and `Mutex[T]`
+- [`examples/ml_training.kr`](examples/ml_training.kr) — Built-in `Tensor`, reverse-mode autograd `Tape`, Adam/SGD training, and `.accuracy()`
 - [`examples/modules_demo/`](examples/modules_demo/) — Multi-file `import` + `krypt.toml` project
 
-### Planned Roadmap (Beyond v0.3.6)
+### Planned Roadmap (Beyond v0.4.0)
 
-- **v0.4**: Direct native backend option (Cranelift / LLVM) alongside C99 output, macro system, and full VS Code LSP client wiring.
+- **v0.5**: Direct native backend option (Cranelift / LLVM) alongside C99 output, macro system, and full VS Code LSP client wiring.
+
+---
+
+## 23. Structured Concurrency (`parallel:`, `spawn`, `Channel[T]`, `Mutex[T]`)
+
+Krypt provides **scoped, race-free parallelism** built right into the borrow checker—no runtime garbage collector and no detached dangling threads.
+
+### Scoped `parallel:` Blocks & `spawn`
+
+Every `spawn` expression must live inside a `parallel:` block and immediately launches an OS thread (`pthread` on POSIX, `CreateThread` on Windows), returning a `JoinHandle[T]`:
+
+```krypt
+def partial_sum(xs: &[i64], start: i64, end: i64) -> i64:
+    let mut sum = 0
+    for i in start..end:
+        sum += xs[i]
+    return sum
+
+def main():
+    let mut data = [1, 2, 3, 4, 5, 6]
+    let mut s1 = 0
+    let mut s2 = 0
+
+    parallel:
+        let h1 = spawn partial_sum(&data, 0, 3)
+        let h2 = spawn partial_sum(&data, 3, 6)
+        s1 = h1.join()
+        s2 = h2.join()
+
+    # Outer borrows end when `parallel:` finishes:
+    data.push(7)
+    println("sum = {}", s1 + s2)
+```
+
+- **Mandatory Join Guarantee**: Any `JoinHandle[T]` not explicitly consumed by `.join()` is **automatically joined and freed** before the `parallel:` block (or inner scope) exits—even on early `return` or `?`.
+- **Non-Escaping Handles**: `JoinHandle[T]` cannot be returned out of a function, assigned to variables declared outside `parallel:`, pushed into an outer `Vec`, or sent into another `spawn`.
+- **Persistent Borrow Locking**: Variables captured by `&` or `&mut` in a `spawn` stay borrowed for the entire `parallel:` region so sibling threads and the parent block obey shared-XOR-mutable exclusivity.
+
+### Thread Safety Rules (`Send` / `Sync`)
+
+| Type | `Send` (Move Across Threads) | `Sync` (Share `&T` Across Threads) | Notes |
+|------|------------------------------|------------------------------------|-------|
+| Numbers, `bool`, `str`, `String`, `Vec[T]`, `Box[T]`, `Tensor` | Yes (if fields are `Send`) | Yes (if fields are `Sync`) | Safe to own or read-share |
+| `Channel[T]`, `Mutex[T]` | Yes (`T: Send`, no `&` refs) | Yes (`T: Send`, no `&` refs) | Designed for `&Channel` / `&Mutex` sharing |
+| `*T`, `*mut T`, `fn(...)`, `&dyn Trait` | No | No | Rejected at compile time |
+| `Tape`, `Var` | No | No | Autograd arena is thread-local |
+| `&T` | Yes if `T: Sync` (must outlive `parallel:`) | Yes if `T: Sync` | Must borrow from outside `parallel:` |
+| `&mut T` | Yes if `T: Send` (must outlive `parallel:`) | No | Exclusive to a single `spawn` |
+
+### Message Passing with `Channel[T]`
+
+`Channel[T]` is an unbounded, mutex-and-condition-variable synchronized queue:
+
+```krypt
+def producer(ch: &Channel[String]):
+    ch.send(String.from("alpha"))
+    ch.send(String.from("beta"))
+    ch.close()
+
+def consumer(ch: &Channel[String]) -> i64:
+    let mut count = 0
+    while true:
+        match ch.recv():
+            case Some(_msg):
+                count += 1
+            case None:
+                break
+    return count
+```
+
+| Method | Signature | Behavior |
+|--------|-----------|----------|
+| `Channel.new()` / `Channel[T].new()` | `() -> Channel[T]` | Creates a new synchronized FIFO channel (`T: Send`, no `&` refs) |
+| `.send(val)` | `(&self, val: T)` | Moves `val` into the channel and wakes a waiting receiver |
+| `.recv()` | `(&self) -> Option[T]` | Blocks until a value arrives or channel closes (`None` when drained & closed) |
+| `.close()` | `(&self)` | Closes the channel and wakes all waiting receivers |
+
+### Shared State with `Mutex[T]`
+
+`Mutex[T]` pairs a heap-allocated `T` with an OS mutex and provides scoped locked access:
+
+```krypt
+def add_one(v: &mut i64) -> i64:
+    *v += 1
+    return *v
+
+def main():
+    let mtx = Mutex.new(0)
+    parallel:
+        spawn mtx.with(add_one)
+        spawn mtx.with(add_one)
+    assert(mtx.get() == 2, "safe atomic increments")
+```
+
+| Method | Signature | Behavior |
+|--------|-----------|----------|
+| `Mutex.new(val)` | `(T) -> Mutex[T]` | Wraps an owned `Send` value in a heap mutex |
+| `.with(f)` | `(&self, f: fn(&mut T) -> R) -> R` | Locks mutex, runs `f(&mut val)`, unlocks (`R: Send`, no escaping refs) |
+| `.get()` | `(&self) -> T` | Locks and copies `val` (for `Copy` inner types) |
+| `.set(val)` | `(&self, val: T)` | Locks, drops previous value if needed, and stores `val` |
+
+---
+
+## 24. Built-In Machine Learning (`Tensor`, `Tape`/`Var`, `std.ml`)
+
+Krypt v0.4.0 includes a zero-dependency C99 tensor, data-pipeline, and reverse-mode automatic differentiation engine—no Python runtime or external C libraries needed.
+
+### Dense 2D Matrices (`Tensor`)
+
+`Tensor` is an owned, contiguous heap-allocated `f64` matrix (`Send + Sync`, RAII auto-dropped):
+
+| Category | API | Return | Notes |
+|----------|-----|--------|-------|
+| **Constructors** | `Tensor.zeros(r, c)`, `Tensor.ones(r, c)`, `Tensor.eye(n)` | `Tensor` | Zero-, one-, and identity-initialized matrices |
+| **Random & Data** | `Tensor.uniform(r, c, lo, hi, seed)`, `Tensor.randn(r, c, seed)`, `Tensor.from_vec(r, c, data)` | `Tensor` / `Result[Tensor, str]` | Deterministic seeded LCG / Box-Muller normal or `Vec[f64]` |
+| **Inspect & Index** | `.rows()`, `.cols()`, `.len()`, `.at(r, c)`, `.set(r, c, val)` | `i64`, `f64`, `()` | Bounds-checked indexing; `.set` requires `&mut` |
+| **Shape & Clone** | `.clone()`, `.transpose()`, `.slice_rows(start, end)`, `.reshape(r, c)` | `Tensor` / `Result[Tensor, str]` | Zero-aliasing value duplication and slicing |
+| **Algebra** | `.add(&b)`, `.sub(&b)`, `.mul(&b)`, `.div(&b)`, `.scale(s)`, `.add_bias(&b)`, `.matmul(&b)` | `Tensor` | Elementwise ops, row bias `(1, C)`, and matrix multiplication |
+| **Activations** | `.relu()`, `.sigmoid()`, `.tanh()`, `.softmax()` | `Tensor` | Numerically stable row-wise `softmax` |
+| **Reductions** | `.sum()`, `.mean()`, `.min()`, `.max()`, `.argmax_rows()` | `f64` / `Vec[i64]` | Scalar reductions and per-row argmax class IDs |
+| **Updates & I/O** | `.sub_scaled_mut(&grad, lr)`, `.save(path)`, `Tensor.load(path)` | `()`, `Result[..., str]` | In-place SGD update and binary `.ktensor` persistence |
+
+### Reverse-Mode Autograd (`Tape` & `Var`)
+
+Build dynamic computation graphs inside a `Tape`, call `.backward(loss)` to accumulate reverse-mode gradients, inspect tensors with `.value(v)` / `.grad(v)`, and update model weights with `.sgd_step(...)` or `std.ml.adam_step(...)`:
+
+```krypt
+import std.ml
+
+def train_xor() -> Result[(), str]:
+    let x = Tensor.from_vec(4, 2, [0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0])?
+    let y = Tensor.from_vec(4, 1, [0.0, 1.0, 1.0, 0.0])?
+
+    let mut w1 = Tensor.from_vec(2, 4, [0.8, -0.7, 0.5, -0.9, 0.7, 0.8, -0.6, 0.4])?
+    let mut b1 = Tensor.zeros(1, 4)
+    let mut w2 = Tensor.from_vec(4, 1, [0.9, -0.8, 0.7, -0.6])?
+    let mut b2 = Tensor.zeros(1, 1)
+
+    let mut m_w1 = Tensor.zeros(2, 4)
+    let mut v_w1 = Tensor.zeros(2, 4)
+
+    for epoch in 1..401:
+        let mut tape = Tape.new()
+        let vx = tape.input(&x)
+        let vy = tape.input(&y)
+        let vw1 = tape.param(&w1)
+        let vb1 = tape.param(&b1)
+        let vw2 = tape.param(&w2)
+        let vb2 = tape.param(&b2)
+
+        let h = tape.tanh(tape.add_bias(tape.matmul(vx, vw1), vb1))
+        let out = tape.sigmoid(tape.add_bias(tape.matmul(h, vw2), vb2))
+        let loss = tape.mse_loss(out, vy)
+
+        tape.backward(loss)
+        let gw1 = tape.grad(vw1)
+        std.ml.adam_step(&mut w1, &gw1, &mut m_w1, &mut v_w1, 0.05, epoch)
+        tape.sgd_step(&mut b1, vb1, 0.2)
+        tape.sgd_step(&mut w2, vw2, 0.2)
+        tape.sgd_step(&mut b2, vb2, 0.2)
+
+    return Ok(())
+```
+
+### Dataset Loading & Preprocessing (`std.ml`)
+
+Import `import std.ml` to access CSV dataset ingestion, normalization, evaluation metrics, and Adam optimization:
+
+| Function | Signature | Description |
+|----------|-----------|-------------|
+| `std.ml.load_csv(path, has_header)` | `(str \| &String, bool) -> Result[Tensor, str]` | Parses numeric CSV into an `(R, C)` `Tensor` (optionally skipping header row) |
+| `std.ml.slice_train(data, ratio)` | `(&Tensor, f64) -> Tensor` | Returns top `floor(rows * ratio)` rows for training |
+| `std.ml.slice_test(data, ratio)` | `(&Tensor, f64) -> Tensor` | Returns remaining rows `[split .. rows)` for evaluation |
+| `std.ml.standardize(&mut data)` | `(&mut Tensor)` | Z-score normalizes each column in place (`(x - mean) / std`) |
+| `std.ml.minmax_scale(&mut data)` | `(&mut Tensor)` | Scales each column in place to `[0, 1]` |
+| `std.ml.mse(pred, target)` | `(&Tensor, &Tensor) -> f64` | Computes Mean Squared Error |
+| `std.ml.accuracy(logits, targets)` | `(&Tensor, &Tensor) -> f64` | Computes classification accuracy (supports binary `Nx1`, class-index `Nx1`, or one-hot `NxC`) |
+| `std.ml.adam_step(&mut param, grad, &mut m, &mut v, lr, step)` | `(&mut Tensor, &Tensor, &mut Tensor, &mut Tensor, f64, i64)` | Bias-corrected Adam optimizer step |

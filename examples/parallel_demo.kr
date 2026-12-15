@@ -1,0 +1,69 @@
+# Structured Concurrency in Krypt (v0.4.0): parallel:, spawn, Channel[T], Mutex[T]
+
+def partial_sum(xs: &[i64], start: i64, end: i64) -> i64:
+    let mut total = 0
+    for i in start..end:
+        total += xs[i]
+    return total
+
+def worker_send(ch: &Channel[i64], base: i64):
+    ch.send(base + 10)
+    ch.send(base + 20)
+
+def add_one(v: &mut i64) -> i64:
+    *v += 1
+    return *v
+
+@test
+def test_parallel_reduction_and_mutex():
+    let mut data = [1, 2, 3, 4, 5, 6, 7, 8]
+    let mtx = Mutex.new(0)
+    let mut left_sum = 0
+    let mut right_sum = 0
+
+    parallel:
+        let h1 = spawn partial_sum(&data, 0, 4)
+        let h2 = spawn partial_sum(&data, 4, 8)
+        let m1 = spawn mtx.with(add_one)
+        let m2 = spawn mtx.with(add_one)
+        left_sum = h1.join()
+        right_sum = h2.join()
+        let _ = m1.join()
+        let _ = m2.join()
+
+    # After `parallel:` exits, outer borrows are released cleanly:
+    data.push(9)
+    assert(left_sum + right_sum == 36, "parallel sum equals 36")
+    assert(mtx.get() == 2, "mutex incremented by two threads")
+    assert(data.len() == 9, "outer Vec mutable again")
+
+def main():
+    let data = [10, 20, 30, 40, 50, 60]
+    let ch: Channel[i64] = Channel.new()
+    let mtx = Mutex.new(0)
+
+    let mut s_left = 0
+    let mut s_right = 0
+    let mut chan_total = 0
+
+    parallel:
+        let hl = spawn partial_sum(&data, 0, 3)
+        let hr = spawn partial_sum(&data, 3, 6)
+        let _hp = spawn worker_send(&ch, 5)
+        let _hm1 = spawn mtx.with(add_one)
+        let _hm2 = spawn mtx.with(add_one)
+        s_left = hl.join()
+        s_right = hr.join()
+
+    # Any unjoined `spawn` handle is automatically joined at the end of `parallel:`.
+    ch.close()
+    while true:
+        match ch.recv():
+            case Some(v):
+                chan_total += v
+            case None:
+                break
+
+    println("Parallel array sum = {} (left={}, right={})", s_left + s_right, s_left, s_right)
+    println("Channel total = {}", chan_total)
+    println("Mutex final count = {}", mtx.get())

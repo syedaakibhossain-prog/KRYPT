@@ -33,6 +33,8 @@ pub enum TokenKind {
     Unsafe,
     Extern,
     Import,
+    Parallel,
+    Spawn,
 
     // Identifiers & Literals
     Ident(String),

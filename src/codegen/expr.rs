@@ -108,8 +108,9 @@ impl<'a> Codegen<'a> {
             }
             ExprKind::Binary { op, left, right } => {
                 let lty = self.expr_type(left);
+                let l_base = peel_ref_type(&lty);
                 if matches!(op, BinaryOp::Eq | BinaryOp::NotEq)
-                    && matches!(lty, Type::Str | Type::OwnedString)
+                    && matches!(l_base, Type::Str | Type::OwnedString)
                 {
                     let l = self.emit_str_like_arg(left);
                     let r = self.emit_str_like_arg(right);
@@ -118,6 +119,24 @@ impl<'a> Codegen<'a> {
                     } else {
                         format!("(!krypt_str_eq({}, {}))", l, r)
                     }
+                } else if matches!(op, BinaryOp::Eq | BinaryOp::NotEq)
+                    && matches!(l_base, Type::Enum(_))
+                {
+                    let l = self.emit_expr(left);
+                    let r = self.emit_expr(right);
+                    let rty = self.expr_type(right);
+                    let l_acc = if matches!(lty, Type::Ref { .. }) {
+                        "->"
+                    } else {
+                        "."
+                    };
+                    let r_acc = if matches!(rty, Type::Ref { .. }) {
+                        "->"
+                    } else {
+                        "."
+                    };
+                    let cmp_op = if *op == BinaryOp::Eq { "==" } else { "!=" };
+                    format!("(({}){}tag {} ({}){}tag)", l, l_acc, cmp_op, r, r_acc)
                 } else {
                     let l = self.emit_expr(left);
                     let r = self.emit_expr(right);
@@ -145,14 +164,39 @@ impl<'a> Codegen<'a> {
                     let vec_c = self.emit_expr_nomove(inner);
                     let ptr = if matches!(vec_ty, Type::Ref { .. }) {
                         vec_c
-                    } else {
+                    } else if matches!(
+                        inner.kind,
+                        ExprKind::Var(_)
+                            | ExprKind::SelfVal
+                            | ExprKind::Field { .. }
+                            | ExprKind::Deref(_)
+                    ) {
                         format!("(&({}))", vec_c)
+                    } else {
+                        let tmp = self.fresh_tmp("sltmp");
+                        self.line(&format!("{} {} = {};", c_type(&vec_ty), tmp, vec_c));
+                        self.register_temp_owned(tmp.clone(), vec_ty.clone());
+                        format!("(&{})", tmp)
                     };
                     let vname = peel_ref_type(&vec_ty).mangle_c_ident();
                     return format!("krypt_slice_{}({})", vname, ptr);
                 }
+                let inner_ty = self.expr_type(inner);
                 let inner_c = self.emit_expr_nomove(inner);
-                format!("(&({}))", inner_c)
+                if matches!(
+                    inner.kind,
+                    ExprKind::Var(_)
+                        | ExprKind::SelfVal
+                        | ExprKind::Field { .. }
+                        | ExprKind::Deref(_)
+                ) {
+                    format!("(&({}))", inner_c)
+                } else {
+                    let tmp = self.fresh_tmp("reftmp");
+                    self.line(&format!("{} {} = {};", c_type(&inner_ty), tmp, inner_c));
+                    self.register_temp_owned(tmp.clone(), inner_ty);
+                    format!("(&{})", tmp)
+                }
             }
             ExprKind::Deref(inner) => {
                 let inner_c = self.emit_expr_nomove(inner);
@@ -250,8 +294,10 @@ impl<'a> Codegen<'a> {
                     self.line(&format!("{}.env = NULL;", tmp));
                 } else {
                     let env_tmp = self.fresh_tmp("env");
-                    let init_vals: Vec<String> =
-                        caps.iter().map(|(n, _)| self.lookup_local_c_name(n)).collect();
+                    let init_vals: Vec<String> = caps
+                        .iter()
+                        .map(|(n, _)| self.lookup_local_c_name(n))
+                        .collect();
                     self.line(&format!(
                         "_kr_env_{} {} = {{ {} }};",
                         cname,
@@ -261,6 +307,56 @@ impl<'a> Codegen<'a> {
                     self.line(&format!("{}.env = &{};", tmp, env_tmp));
                 }
                 tmp
+            }
+            ExprKind::Spawn(_) => {
+                use crate::checker::SpawnCaptureKind;
+                let jh_ty = self.expr_type(expr);
+                let jname = jh_ty.mangle_c_ident();
+                let cname = self
+                    .cur_info
+                    .spawn_ids
+                    .get(&(expr.span.start, expr.span.end))
+                    .cloned()
+                    .unwrap_or_default();
+                let caps = self
+                    .checked
+                    .spawns
+                    .iter()
+                    .find(|s| s.c_name == cname)
+                    .map(|s| s.captures.clone())
+                    .unwrap_or_default();
+                let jh_tmp = self.fresh_tmp("jh");
+                let ctx_tmp = self.fresh_tmp("sctx");
+                self.line(&format!(
+                    "{} {} = ({})calloc(1, sizeof(KryptJH_{}));",
+                    jname, jh_tmp, jname, jname
+                ));
+                self.line(&format!(
+                    "_kr_spawn_ctx_{}* {} = (_kr_spawn_ctx_{}*)malloc(sizeof(_kr_spawn_ctx_{}));",
+                    cname, ctx_tmp, cname, cname
+                ));
+                self.line(&format!("{}->_jh = {};", ctx_tmp, jh_tmp));
+                for cap in &caps {
+                    let lc = self.lookup_local_c_name(&cap.name);
+                    let fc = c_ident(&cap.name);
+                    match cap.kind {
+                        SpawnCaptureKind::Copy => {
+                            self.line(&format!("{}->{} = {};", ctx_tmp, fc, lc));
+                        }
+                        SpawnCaptureKind::Move => {
+                            self.line(&format!("{}->{} = {};", ctx_tmp, fc, lc));
+                            self.mark_moved_name(&lc, &cap.ty);
+                        }
+                        SpawnCaptureKind::SharedRef | SpawnCaptureKind::MutRef => {
+                            self.line(&format!("{}->{} = &({});", ctx_tmp, fc, lc));
+                        }
+                    }
+                }
+                self.line(&format!(
+                    "{}->thread = krypt_thread_create({}, {});",
+                    jh_tmp, cname, ctx_tmp
+                ));
+                jh_tmp
             }
             ExprKind::StructInit { name, fields, .. } => {
                 let sname = self
@@ -327,16 +423,8 @@ impl<'a> Codegen<'a> {
             match target {
                 CallTarget::Direct(cname) => {
                     let arg_strs: Vec<String> = args.iter().map(|a| self.emit_expr(a)).collect();
-                    let is_extern = self
-                        .checked
-                        .fns
-                        .get(&cname)
-                        .map_or(false, |s| s.is_extern);
-                    let actual_c = if is_extern {
-                        cname
-                    } else {
-                        c_fn_name(&cname)
-                    };
+                    let is_extern = self.checked.fns.get(&cname).map_or(false, |s| s.is_extern);
+                    let actual_c = if is_extern { cname } else { c_fn_name(&cname) };
                     return format!("{}({})", actual_c, arg_strs.join(", "));
                 }
                 CallTarget::FnValue => {
@@ -384,7 +472,12 @@ impl<'a> Codegen<'a> {
         self.emit_builtin_call(full_expr, &name, args)
     }
 
-    pub(super) fn emit_builtin_call(&mut self, full_expr: &Expr, name: &str, args: &[Expr]) -> String {
+    pub(super) fn emit_builtin_call(
+        &mut self,
+        full_expr: &Expr,
+        name: &str,
+        args: &[Expr],
+    ) -> String {
         match name {
             "println" | "print" => self.emit_format_print("stdout", name == "println", args),
             "assert" => {
@@ -448,11 +541,7 @@ impl<'a> Codegen<'a> {
             match target {
                 CallTarget::Direct(cname) => {
                     let arg_strs: Vec<String> = args.iter().map(|a| self.emit_expr(a)).collect();
-                    let is_extern = self
-                        .checked
-                        .fns
-                        .get(&cname)
-                        .map_or(false, |s| s.is_extern);
+                    let is_extern = self.checked.fns.get(&cname).map_or(false, |s| s.is_extern);
                     let actual_c = if is_extern { cname } else { c_fn_name(&cname) };
                     return format!("{}({})", actual_c, arg_strs.join(", "));
                 }
@@ -518,7 +607,12 @@ impl<'a> Codegen<'a> {
                     for a in args {
                         all_args.push(self.emit_expr(a));
                     }
-                    return format!("{}.vtable->{}({})", tmp, c_ident(&method), all_args.join(", "));
+                    return format!(
+                        "{}.vtable->{}({})",
+                        tmp,
+                        c_ident(&method),
+                        all_args.join(", ")
+                    );
                 }
                 CallTarget::Builtin(bname) => {
                     return self.emit_builtin_method(full_expr, receiver, &bname, args);
@@ -554,6 +648,19 @@ impl<'a> Codegen<'a> {
                 let hname = self.expr_type(full_expr).mangle_c_ident();
                 return format!("krypt_new_{}()", hname);
             }
+            "Channel.new" => {
+                let cname = self.expr_type(full_expr).mangle_c_ident();
+                return format!("krypt_new_{}()", cname);
+            }
+            "Mutex.new" => {
+                let mname = self.expr_type(full_expr).mangle_c_ident();
+                let val_ty = self.expr_type(&args[0]);
+                if val_ty == Type::Unit {
+                    return format!("krypt_new_{}()", mname);
+                }
+                let ac = self.emit_expr(&args[0]);
+                return format!("krypt_new_{}({})", mname, ac);
+            }
             "std.fs.read_to_string" => {
                 let p = self.emit_str_like_arg(&args[0]);
                 return format!("krypt_fs_read_to_string({})", p);
@@ -583,27 +690,45 @@ impl<'a> Codegen<'a> {
                 let n = self.emit_str_like_arg(&args[0]);
                 return format!("krypt_env_var({})", n);
             }
+            s if s.starts_with("Tensor.") || s == "Tape.new" || s.starts_with("std.ml.") => {
+                if let Some(c) = self.emit_ml_static_or_std(full_expr, bname, args) {
+                    return c;
+                }
+            }
             _ => {}
         }
 
         let recv_ty = self.expr_type(receiver);
         let is_ref = matches!(recv_ty, Type::Ref { .. });
         let base_ty = peel_ref_type(&recv_ty).clone();
-        let recv_c = if bname == "Box.into_inner" {
+        let recv_c = if bname == "Box.into_inner" || bname == "JoinHandle.join" {
             self.emit_expr(receiver)
         } else {
             let raw_recv = self.emit_expr_nomove(receiver);
-            if !is_ref
-                && base_ty == Type::OwnedString
-                && matches!(bname, "len" | "String.as_str")
+            let needs_tmp_drop = !is_ref
+                && (base_ty == Type::OwnedString
+                    || base_ty.needs_drop(&self.checked.structs, &self.checked.enums))
+                && (matches!(
+                    bname,
+                    "len"
+                        | "String.as_str"
+                        | "Option.is_some"
+                        | "Option.is_none"
+                        | "Result.is_ok"
+                        | "Result.is_err"
+                ) || bname.starts_with("Tensor.")
+                    || bname.starts_with("Tape."))
                 && !matches!(
                     receiver.kind,
-                    ExprKind::Var(_) | ExprKind::SelfVal | ExprKind::Field { .. } | ExprKind::Deref(_)
-                )
-            {
-                let tmp = self.fresh_tmp("strtmp");
-                self.line(&format!("KryptString {} = {};", tmp, raw_recv));
-                self.register_temp_owned(tmp.clone(), Type::OwnedString);
+                    ExprKind::Var(_)
+                        | ExprKind::SelfVal
+                        | ExprKind::Field { .. }
+                        | ExprKind::Deref(_)
+                );
+            if needs_tmp_drop {
+                let tmp = self.fresh_tmp("recvtmp");
+                self.line(&format!("{} {} = {};", c_type(&base_ty), tmp, raw_recv));
+                self.register_temp_owned(tmp.clone(), base_ty.clone());
                 tmp
             } else {
                 raw_recv
@@ -713,7 +838,10 @@ impl<'a> Codegen<'a> {
                         let out_ty = self.expr_type(full_expr);
                         let out_vname = out_ty.mangle_c_ident();
                         let res = self.fresh_tmp("mapres");
-                        self.line(&format!("{} {} = krypt_new_{}();", out_vname, res, out_vname));
+                        self.line(&format!(
+                            "{} {} = krypt_new_{}();",
+                            out_vname, res, out_vname
+                        ));
                         self.line(&format!(
                             "for (int64_t {} = 0; {} < {}{}len; {}++) {{",
                             itmp, itmp, srctmp, acc, itmp
@@ -731,7 +859,10 @@ impl<'a> Codegen<'a> {
                         let out_ty = self.expr_type(full_expr);
                         let out_vname = out_ty.mangle_c_ident();
                         let res = self.fresh_tmp("filres");
-                        self.line(&format!("{} {} = krypt_new_{}();", out_vname, res, out_vname));
+                        self.line(&format!(
+                            "{} {} = krypt_new_{}();",
+                            out_vname, res, out_vname
+                        ));
                         self.line(&format!(
                             "for (int64_t {} = 0; {} < {}{}len; {}++) {{",
                             itmp, itmp, srctmp, acc, itmp
@@ -739,7 +870,18 @@ impl<'a> Codegen<'a> {
                         self.indent += 1;
                         self.line(&format!(
                             "if ({}.call({}.env, {}{}{}[{}])) krypt_push_{}(&{}, {}{}{}[{}]);",
-                            ftmp, ftmp, srctmp, acc, ptr_field, itmp, out_vname, res, srctmp, acc, ptr_field, itmp
+                            ftmp,
+                            ftmp,
+                            srctmp,
+                            acc,
+                            ptr_field,
+                            itmp,
+                            out_vname,
+                            res,
+                            srctmp,
+                            acc,
+                            ptr_field,
+                            itmp
                         ));
                         self.indent -= 1;
                         self.line("}");
@@ -817,7 +959,9 @@ impl<'a> Codegen<'a> {
                 let tname = base_ty.mangle_c_ident();
                 let idx_c = self.emit_expr(&args[0]);
                 match base_ty {
-                    Type::Vec(_) => format!("krypt_at_{}({}, (int64_t)({}))", tname, ptr_expr, idx_c),
+                    Type::Vec(_) => {
+                        format!("krypt_at_{}({}, (int64_t)({}))", tname, ptr_expr, idx_c)
+                    }
                     Type::Slice(_) => {
                         let sl_expr = if is_ref {
                             format!("(*({}))", recv_c)
@@ -835,10 +979,154 @@ impl<'a> Codegen<'a> {
                 self.line(&format!("{} {} = {};", c_type(&base_ty), tmp, recv_c));
                 format!("krypt_into_{}(&{})", bname, tmp)
             }
+            "JoinHandle.join" => {
+                let jname = base_ty.mangle_c_ident();
+                let tmp = self.fresh_tmp("jhtmp");
+                self.line(&format!("{} {} = {};", c_type(&base_ty), tmp, recv_c));
+                format!("krypt_join_{}({})", jname, tmp)
+            }
+            "Channel.send" => {
+                let cname = base_ty.mangle_c_ident();
+                let cptr = if is_ref {
+                    format!("(*({}))", recv_c)
+                } else {
+                    recv_c
+                };
+                if matches!(&base_ty, Type::Channel(inner) if **inner == Type::Unit) {
+                    format!("krypt_send_{}({})", cname, cptr)
+                } else {
+                    let ac = self.emit_expr(&args[0]);
+                    format!("krypt_send_{}({}, {})", cname, cptr, ac)
+                }
+            }
+            "Channel.recv" => {
+                let cname = base_ty.mangle_c_ident();
+                let cptr = if is_ref {
+                    format!("(*({}))", recv_c)
+                } else {
+                    recv_c
+                };
+                format!("krypt_recv_{}({})", cname, cptr)
+            }
+            "Channel.close" => {
+                let cname = base_ty.mangle_c_ident();
+                let cptr = if is_ref {
+                    format!("(*({}))", recv_c)
+                } else {
+                    recv_c
+                };
+                format!("krypt_close_{}({})", cname, cptr)
+            }
+            "Mutex.with" => {
+                let mptr_expr = if is_ref {
+                    format!("(*({}))", recv_c)
+                } else {
+                    recv_c
+                };
+                let mtmp = self.fresh_tmp("mtx");
+                self.line(&format!("{} {} = {};", c_type(&base_ty), mtmp, mptr_expr));
+                let fn_ty = self.expr_type(&args[0]);
+                let fn_c = self.emit_expr(&args[0]);
+                let ftmp = self.fresh_tmp("mfn");
+                self.line(&format!("{} {} = {};", c_type(&fn_ty), ftmp, fn_c));
+                let ret_ty = self.expr_type(full_expr);
+                self.line(&format!("krypt_mutex_lock(&{}->mu);", mtmp));
+                if ret_ty == Type::Unit {
+                    self.line(&format!("{}.call({}.env, &{}->val);", ftmp, ftmp, mtmp));
+                    self.line(&format!("krypt_mutex_unlock(&{}->mu);", mtmp));
+                    "((void)0)".to_string()
+                } else {
+                    let res = self.fresh_tmp("mres");
+                    self.line(&format!(
+                        "{} {} = {}.call({}.env, &{}->val);",
+                        c_type(&ret_ty),
+                        res,
+                        ftmp,
+                        ftmp,
+                        mtmp
+                    ));
+                    self.line(&format!("krypt_mutex_unlock(&{}->mu);", mtmp));
+                    res
+                }
+            }
+            "Mutex.get" => {
+                let mptr_expr = if is_ref {
+                    format!("(*({}))", recv_c)
+                } else {
+                    recv_c
+                };
+                let mtmp = self.fresh_tmp("mtx");
+                self.line(&format!("{} {} = {};", c_type(&base_ty), mtmp, mptr_expr));
+                let out_ty = self.expr_type(full_expr);
+                if out_ty == Type::Unit {
+                    "((void)0)".to_string()
+                } else {
+                    let res = self.fresh_tmp("mget");
+                    self.line(&format!("krypt_mutex_lock(&{}->mu);", mtmp));
+                    self.line(&format!("{} {} = {}->val;", c_type(&out_ty), res, mtmp));
+                    self.line(&format!("krypt_mutex_unlock(&{}->mu);", mtmp));
+                    res
+                }
+            }
+            "Mutex.set" => {
+                let mptr_expr = if is_ref {
+                    format!("(*({}))", recv_c)
+                } else {
+                    recv_c
+                };
+                let mtmp = self.fresh_tmp("mtx");
+                self.line(&format!("{} {} = {};", c_type(&base_ty), mtmp, mptr_expr));
+                if let Type::Mutex(inner) = &base_ty {
+                    if **inner != Type::Unit {
+                        let new_val = self.emit_expr(&args[0]);
+                        self.line(&format!("krypt_mutex_lock(&{}->mu);", mtmp));
+                        if inner.needs_drop(&self.checked.structs, &self.checked.enums) {
+                            let d = self.drop_expr_for_type(inner, &format!("&{}->val", mtmp));
+                            self.line(&format!("{};", d));
+                        }
+                        self.line(&format!("{}->val = {};", mtmp, new_val));
+                        self.line(&format!("krypt_mutex_unlock(&{}->mu);", mtmp));
+                    }
+                }
+                "((void)0)".to_string()
+            }
+            "Option.is_some" => format!("({}{}is_some)", recv_c, acc),
+            "Option.is_none" => format!("(!({}{}is_some))", recv_c, acc),
+            "Option.unwrap_or" => {
+                let tmp = self.fresh_tmp("opt");
+                self.line(&format!("{} {} = {};", c_type(&recv_ty), tmp, recv_c));
+                let def_c = self.emit_expr(&args[0]);
+                if matches!(&base_ty, Type::Option(inner) if **inner == Type::Unit) {
+                    format!("({}{}is_some ? ((void)0) : ({}))", tmp, acc, def_c)
+                } else {
+                    format!(
+                        "({}{}is_some ? {}{}value : ({}))",
+                        tmp, acc, tmp, acc, def_c
+                    )
+                }
+            }
+            "Result.is_ok" => format!("({}{}is_ok)", recv_c, acc),
+            "Result.is_err" => format!("(!({}{}is_ok))", recv_c, acc),
+            "Result.unwrap_or" => {
+                let tmp = self.fresh_tmp("res");
+                self.line(&format!("{} {} = {};", c_type(&recv_ty), tmp, recv_c));
+                let def_c = self.emit_expr(&args[0]);
+                if matches!(&base_ty, Type::Result(ok, _) if **ok == Type::Unit) {
+                    format!("({}{}is_ok ? ((void)0) : ({}))", tmp, acc, def_c)
+                } else {
+                    format!(
+                        "({}{}is_ok ? {}{}data.ok : ({}))",
+                        tmp, acc, tmp, acc, def_c
+                    )
+                }
+            }
             "ptr.is_null" => format!("(({}) == NULL)", recv_c),
             "ptr.offset" => {
                 let ac = self.emit_expr(&args[0]);
                 format!("(({}) + ({}))", recv_c, ac)
+            }
+            _ if bname.starts_with("Tensor.") || bname.starts_with("Tape.") => {
+                self.emit_ml_method(full_expr, &ptr_expr, bname, args)
             }
             _ => "((void)0)".to_string(),
         }
@@ -901,11 +1189,19 @@ impl<'a> Codegen<'a> {
             expr
         };
         match base {
-            Type::Bool => ("%s".to_string(), format!("(({}) ? \"true\" : \"false\")", deref)),
+            Type::Bool => (
+                "%s".to_string(),
+                format!("(({}) ? \"true\" : \"false\")", deref),
+            ),
             Type::I8 | Type::I16 | Type::I32 => ("%d".to_string(), format!("(int)({})", deref)),
             Type::I64 => ("%\" PRId64 \"".to_string(), deref),
-            Type::Isize => ("%\" PRIdPTR \"".to_string(), format!("(intptr_t)({})", deref)),
-            Type::U8 | Type::U16 | Type::U32 => ("%u".to_string(), format!("(unsigned int)({})", deref)),
+            Type::Isize => (
+                "%\" PRIdPTR \"".to_string(),
+                format!("(intptr_t)({})", deref),
+            ),
+            Type::U8 | Type::U16 | Type::U32 => {
+                ("%u".to_string(), format!("(unsigned int)({})", deref))
+            }
             Type::U64 => ("%\" PRIu64 \"".to_string(), deref),
             Type::Usize => ("%zu".to_string(), deref),
             Type::F32 | Type::F64 => ("%g".to_string(), format!("(double)({})", deref)),
@@ -914,7 +1210,12 @@ impl<'a> Codegen<'a> {
         }
     }
 
-    pub(super) fn emit_format_print(&mut self, stream: &str, newline: bool, args: &[Expr]) -> String {
+    pub(super) fn emit_format_print(
+        &mut self,
+        stream: &str,
+        newline: bool,
+        args: &[Expr],
+    ) -> String {
         if args.is_empty() {
             return format!("fprintf({}, \"\\n\")", stream);
         }

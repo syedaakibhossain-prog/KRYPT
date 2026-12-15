@@ -157,8 +157,10 @@ impl<'a> Codegen<'a> {
                         {
                             let rhs_tmp = self.fresh_tmp("rhs");
                             self.line(&format!("{} {} = {};", c_type(&val_ty), rhs_tmp, rhs));
-                            let drop_call = self
-                                .drop_expr_for_type(&val_ty, &format!("(&{}{}{})", obj_c, acc, c_field));
+                            let drop_call = self.drop_expr_for_type(
+                                &val_ty,
+                                &format!("(&{}{}{})", obj_c, acc, c_field),
+                            );
                             self.line(&format!("{};", drop_call));
                             self.line(&format!("{}{}{} = {};", obj_c, acc, c_field, rhs_tmp));
                         } else {
@@ -181,19 +183,22 @@ impl<'a> Codegen<'a> {
                             let rhs_tmp = self.fresh_tmp("rhs");
                             self.line(&format!("{} {} = {};", c_type(&val_ty), rhs_tmp, rhs));
                             self.line(&format!("int64_t {} = (int64_t)({});", idx_tmp, idx_c));
-                            self.line(&format!("krypt_bounds_check({}, {}{}len);", idx_tmp, arr_c, acc));
+                            self.line(&format!(
+                                "krypt_bounds_check({}, {}{}len);",
+                                idx_tmp, arr_c, acc
+                            ));
                             let drop_call = self.drop_expr_for_type(
                                 &val_ty,
                                 &format!("(&{}{}data[{}])", arr_c, acc, idx_tmp),
                             );
                             self.line(&format!("{};", drop_call));
-                            self.line(&format!(
-                                "{}{}data[{}] = {};",
-                                arr_c, acc, idx_tmp, rhs_tmp
-                            ));
+                            self.line(&format!("{}{}data[{}] = {};", arr_c, acc, idx_tmp, rhs_tmp));
                         } else {
                             self.line(&format!("int64_t {} = (int64_t)({});", idx_tmp, idx_c));
-                            self.line(&format!("krypt_bounds_check({}, {}{}len);", idx_tmp, arr_c, acc));
+                            self.line(&format!(
+                                "krypt_bounds_check({}, {}{}len);",
+                                idx_tmp, arr_c, acc
+                            ));
                             self.line(&format!(
                                 "{}{}data[{}] {} {};",
                                 arr_c, acc, idx_tmp, op_str, rhs
@@ -231,6 +236,13 @@ impl<'a> Codegen<'a> {
             }
             StmtKind::Unsafe { body } => {
                 self.line("{ /* unsafe */");
+                self.indent += 1;
+                self.emit_block(body);
+                self.indent -= 1;
+                self.line("}");
+            }
+            StmtKind::Parallel { body } => {
+                self.line("{ /* parallel */");
                 self.indent += 1;
                 self.emit_block(body);
                 self.indent -= 1;
@@ -302,7 +314,10 @@ impl<'a> Codegen<'a> {
                     let col_ty = self.expr_type(col);
                     let is_rvalue_vec = !matches!(
                         col.kind,
-                        ExprKind::Var(_) | ExprKind::SelfVal | ExprKind::Field { .. } | ExprKind::Deref(_)
+                        ExprKind::Var(_)
+                            | ExprKind::SelfVal
+                            | ExprKind::Field { .. }
+                            | ExprKind::Deref(_)
                     ) && matches!(col_ty, Type::Vec(_));
                     let col_c = self.emit_expr_nomove(col);
                     let is_ref = matches!(col_ty, Type::Ref { .. });
@@ -356,7 +371,12 @@ impl<'a> Codegen<'a> {
             }
             StmtKind::Expr(expr) => {
                 let c = self.emit_expr(expr);
-                if !c.is_empty() {
+                if matches!(expr.kind, ExprKind::Spawn(_)) {
+                    let ty = self.expr_type(expr);
+                    let tmp = self.fresh_tmp("sp");
+                    self.line(&format!("{} {} = {};", c_type(&ty), tmp, c));
+                    self.register_temp_owned(tmp, ty);
+                } else if !c.is_empty() {
                     self.line(&format!("{};", c));
                 }
             }
@@ -436,8 +456,8 @@ impl<'a> Codegen<'a> {
 
         for (i, arm) in arms.iter().enumerate() {
             let cond = self.pattern_condition(&tmp, acc, &base_ty, &arm.pattern);
-            let is_catch_all = matches!(arm.pattern, Pattern::Wildcard)
-                || (i + 1 == arms.len() && exhaustive);
+            let is_catch_all =
+                matches!(arm.pattern, Pattern::Wildcard) || (i + 1 == arms.len() && exhaustive);
             if i == 0 {
                 self.line(&format!("if ({}) {{", cond));
             } else if is_catch_all {
@@ -504,13 +524,7 @@ impl<'a> Codegen<'a> {
                         .get(ename)
                         .map_or(false, |e| e.variants.iter().any(|v| &v.name == name))
                     {
-                        format!(
-                            "{}{}tag == {}_Tag_{}",
-                            scrut_var,
-                            acc,
-                            c_ident(ename),
-                            name
-                        )
+                        format!("{}{}tag == {}_Tag_{}", scrut_var, acc, c_ident(ename), name)
                     } else {
                         "true".to_string()
                     }
@@ -523,13 +537,7 @@ impl<'a> Codegen<'a> {
                 ("Ok", Type::Result(_, _)) => format!("{}{}is_ok", scrut_var, acc),
                 ("Err", Type::Result(_, _)) => format!("!({}{}is_ok)", scrut_var, acc),
                 (_, Type::Enum(ename)) => {
-                    format!(
-                        "{}{}tag == {}_Tag_{}",
-                        scrut_var,
-                        acc,
-                        c_ident(ename),
-                        name
-                    )
+                    format!("{}{}tag == {}_Tag_{}", scrut_var, acc, c_ident(ename), name)
                 }
                 _ => "false".to_string(),
             },
@@ -627,5 +635,4 @@ impl<'a> Codegen<'a> {
             _ => {}
         }
     }
-
 }

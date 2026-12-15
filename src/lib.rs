@@ -35,6 +35,13 @@ pub fn check_source(source: &str) -> Result<checker::CheckedModule, Diagnostic> 
     checker::check(&module)
 }
 
+pub struct CompileOutput {
+    pub loaded: loader::LoadedProgram,
+    pub c_code: String,
+    pub needs_math: bool,
+    pub needs_threads: bool,
+}
+
 pub fn check_file(path: &Path) -> Result<loader::LoadedProgram, String> {
     let loaded = loader::load_program(path).map_err(|e| e.render())?;
     checker::check_with_modules(&loaded.module, &loaded.module_aliases)
@@ -42,21 +49,47 @@ pub fn check_file(path: &Path) -> Result<loader::LoadedProgram, String> {
     Ok(loaded)
 }
 
+pub fn check_file_with_override(
+    path: &Path,
+    override_source: &str,
+) -> Result<checker::CheckedModule, Diagnostic> {
+    let loaded =
+        loader::load_program_with_override(path, override_source).map_err(|e| e.diagnostic)?;
+    checker::check_with_modules(&loaded.module, &loaded.module_aliases)
+}
+
 pub fn compile_file_to_c(path: &Path) -> Result<(loader::LoadedProgram, String), String> {
-    compile_file_with(path, codegen::emit_c)
+    let out = compile_file_with_meta(path, codegen::emit_c)?;
+    Ok((out.loaded, out.c_code))
 }
 
 pub fn compile_file_to_c_tests(path: &Path) -> Result<(loader::LoadedProgram, String), String> {
-    compile_file_with(path, codegen::emit_c_tests)
+    let out = compile_file_with_meta(path, codegen::emit_c_tests)?;
+    Ok((out.loaded, out.c_code))
 }
 
-fn compile_file_with(
+pub fn compile_file_to_c_full(path: &Path) -> Result<CompileOutput, String> {
+    compile_file_with_meta(path, codegen::emit_c)
+}
+
+pub fn compile_file_to_c_tests_full(path: &Path) -> Result<CompileOutput, String> {
+    compile_file_with_meta(path, codegen::emit_c_tests)
+}
+
+fn compile_file_with_meta(
     path: &Path,
     emit: fn(&ast::Module, &checker::CheckedModule) -> String,
-) -> Result<(loader::LoadedProgram, String), String> {
+) -> Result<CompileOutput, String> {
     let loaded = loader::load_program(path).map_err(|e| e.render())?;
     let checked = checker::check_with_modules(&loaded.module, &loaded.module_aliases)
         .map_err(|d| d.render(&loaded.entry_filename, &loaded.entry_source))?;
-    let c = emit(&loaded.module, &checked);
-    Ok((loaded, c))
+    let needs_math = checked.needs_math;
+    let needs_threads = checked.needs_threads;
+    let c_code = emit(&loaded.module, &checked);
+    Ok(CompileOutput {
+        loaded,
+        c_code,
+        needs_math,
+        needs_threads,
+    })
 }

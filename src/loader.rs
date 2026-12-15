@@ -33,6 +33,20 @@ pub struct LoadedProgram {
 }
 
 pub fn load_program(entry_path: &Path) -> Result<LoadedProgram, LoadError> {
+    load_program_inner(entry_path, None)
+}
+
+pub fn load_program_with_override(
+    entry_path: &Path,
+    override_entry_source: &str,
+) -> Result<LoadedProgram, LoadError> {
+    load_program_inner(entry_path, Some(override_entry_source))
+}
+
+fn load_program_inner(
+    entry_path: &Path,
+    override_entry_source: Option<&str>,
+) -> Result<LoadedProgram, LoadError> {
     let canonical_entry = fs::canonicalize(entry_path).map_err(|e| LoadError {
         filename: entry_path.display().to_string(),
         source: String::new(),
@@ -42,14 +56,17 @@ pub fn load_program(entry_path: &Path) -> Result<LoadedProgram, LoadError> {
         ),
     })?;
 
-    let entry_source = fs::read_to_string(&canonical_entry).map_err(|e| LoadError {
-        filename: entry_path.display().to_string(),
-        source: String::new(),
-        diagnostic: Diagnostic::error(
-            format!("failed to read '{}': {}", entry_path.display(), e),
-            Default::default(),
-        ),
-    })?;
+    let entry_source = match override_entry_source {
+        Some(src) => src.to_string(),
+        None => fs::read_to_string(&canonical_entry).map_err(|e| LoadError {
+            filename: entry_path.display().to_string(),
+            source: String::new(),
+            diagnostic: Diagnostic::error(
+                format!("failed to read '{}': {}", entry_path.display(), e),
+                Default::default(),
+            ),
+        })?,
+    };
 
     let root_dir = canonical_entry
         .parent()
@@ -60,11 +77,12 @@ pub fn load_program(entry_path: &Path) -> Result<LoadedProgram, LoadError> {
     let mut items = Vec::new();
     let mut module_aliases = BTreeSet::new();
 
-    load_recursive(
+    load_recursive_with_source(
         &canonical_entry,
         &root_dir,
         true,
         None,
+        override_entry_source,
         &mut visited,
         &mut items,
         &mut module_aliases,
@@ -78,11 +96,12 @@ pub fn load_program(entry_path: &Path) -> Result<LoadedProgram, LoadError> {
     })
 }
 
-fn load_recursive(
+fn load_recursive_with_source(
     file_path: &Path,
     root_dir: &Path,
     is_entry: bool,
     ns: Option<String>,
+    override_source: Option<&str>,
     visited: &mut HashSet<PathBuf>,
     out_items: &mut Vec<Item>,
     module_aliases: &mut BTreeSet<String>,
@@ -100,14 +119,17 @@ fn load_recursive(
         return Ok(());
     }
 
-    let source = fs::read_to_string(&canonical).map_err(|e| LoadError {
-        filename: canonical.display().to_string(),
-        source: String::new(),
-        diagnostic: Diagnostic::error(
-            format!("failed to read module '{}': {}", canonical.display(), e),
-            Default::default(),
-        ),
-    })?;
+    let source = match override_source {
+        Some(s) if is_entry => s.to_string(),
+        _ => fs::read_to_string(&canonical).map_err(|e| LoadError {
+            filename: canonical.display().to_string(),
+            source: String::new(),
+            diagnostic: Diagnostic::error(
+                format!("failed to read module '{}': {}", canonical.display(), e),
+                Default::default(),
+            ),
+        })?,
+    };
 
     let filename = canonical.display().to_string();
     let tokens = lexer::lex(&source).map_err(|d| LoadError {
@@ -132,21 +154,21 @@ fn load_recursive(
                 }
                 let alias = imp.path.last().cloned().unwrap_or_default();
                 module_aliases.insert(alias.clone());
-                let target = resolve_import_path(cur_dir, root_dir, &imp.path).ok_or_else(|| {
-                    LoadError {
+                let target =
+                    resolve_import_path(cur_dir, root_dir, &imp.path).ok_or_else(|| LoadError {
                         filename: filename.clone(),
                         source: source.clone(),
                         diagnostic: Diagnostic::error(
                             format!("cannot find module '{}'", imp.path.join(".")),
                             imp.span,
                         ),
-                    }
-                })?;
-                load_recursive(
+                    })?;
+                load_recursive_with_source(
                     &target,
                     root_dir,
                     false,
                     Some(alias),
+                    None,
                     visited,
                     out_items,
                     module_aliases,

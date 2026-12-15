@@ -134,7 +134,10 @@ impl Checker {
                     let fn_key = if let Some(ns) = &f.module_ns {
                         if self.mod_fns.contains_key(&(ns.clone(), f.name.clone())) {
                             return Err(Diagnostic::error(
-                                format!("duplicate function definition '{}' in module '{}'", f.name, ns),
+                                format!(
+                                    "duplicate function definition '{}' in module '{}'",
+                                    f.name, ns
+                                ),
                                 f.span,
                             ));
                         }
@@ -171,7 +174,10 @@ impl Checker {
                     for p in &f.params {
                         if !seen_params.insert(p.name.clone()) {
                             return Err(Diagnostic::error(
-                                format!("duplicate parameter '{}' in function '{}'", p.name, f.name),
+                                format!(
+                                    "duplicate parameter '{}' in function '{}'",
+                                    p.name, f.name
+                                ),
                                 p.span,
                             ));
                         }
@@ -230,7 +236,10 @@ impl Checker {
                     } else {
                         if f.is_test {
                             return Err(Diagnostic::error(
-                                format!("'@test' function '{}' cannot have generic parameters", f.name),
+                                format!(
+                                    "'@test' function '{}' cannot have generic parameters",
+                                    f.name
+                                ),
                                 f.span,
                             ));
                         }
@@ -253,7 +262,10 @@ impl Checker {
                         for p in &d.params {
                             if !seen_params.insert(p.name.clone()) {
                                 return Err(Diagnostic::error(
-                                    format!("duplicate parameter '{}' in extern function '{}'", p.name, d.name),
+                                    format!(
+                                        "duplicate parameter '{}' in extern function '{}'",
+                                        p.name, d.name
+                                    ),
                                     p.span,
                                 ));
                             }
@@ -304,12 +316,19 @@ impl Checker {
                 Item::Import(imp) => {
                     if imp.path.first().map(|s| s.as_str()) == Some("std") {
                         match imp.path.get(1).map(|s| s.as_str()) {
-                            Some(m @ ("fs" | "io" | "env")) if imp.path.len() == 2 => {
+                            Some(m @ ("fs" | "io" | "env" | "ml")) if imp.path.len() == 2 => {
+                                if m == "ml" {
+                                    self.needs_math = true;
+                                    self.uses_ml = true;
+                                }
                                 self.std_modules.insert(m.to_string());
                             }
                             _ => {
                                 return Err(Diagnostic::error(
-                                    format!("unknown standard library module '{}'", imp.path.join(".")),
+                                    format!(
+                                        "unknown standard library module '{}'",
+                                        imp.path.join(".")
+                                    ),
                                     imp.span,
                                 ));
                             }
@@ -335,7 +354,10 @@ impl Checker {
             for m in &imp.methods {
                 if !seen_methods.insert(m.name.clone()) {
                     return Err(Diagnostic::error(
-                        format!("duplicate method '{}' in impl for '{}'", m.name, imp.target_name),
+                        format!(
+                            "duplicate method '{}' in impl for '{}'",
+                            m.name, imp.target_name
+                        ),
                         m.span,
                     ));
                 }
@@ -503,12 +525,12 @@ impl Checker {
         Ok(())
     }
 
-
     pub(super) fn check_module_bodies(&mut self, module: &Module) -> Result<(), Diagnostic> {
         for item in &module.items {
             match item {
                 Item::Fn(f) if f.generics.is_empty() => {
-                    let saved_ns = std::mem::replace(&mut self.current_module_ns, f.module_ns.clone());
+                    let saved_ns =
+                        std::mem::replace(&mut self.current_module_ns, f.module_ns.clone());
                     let c_name = f
                         .module_ns
                         .as_ref()
@@ -524,12 +546,7 @@ impl Checker {
                     for m in &imp.methods {
                         if m.generics.is_empty() {
                             let c_name = method_c_name(&type_key, &m.name);
-                            self.check_fn(
-                                m,
-                                Some(target_ty.clone()),
-                                BTreeMap::new(),
-                                c_name,
-                            )?;
+                            self.check_fn(m, Some(target_ty.clone()), BTreeMap::new(), c_name)?;
                         }
                     }
                 }
@@ -642,6 +659,7 @@ impl Checker {
         let saved_closure_ids = std::mem::take(&mut self.closure_ids);
         let saved_fn_value_refs = std::mem::take(&mut self.fn_value_refs);
         let saved_dyn_coercions = std::mem::take(&mut self.dyn_coercions);
+        let saved_spawn_ids = std::mem::take(&mut self.spawn_ids);
 
         let returns_on_all_paths = self.check_block(&f.body)?;
         self.pop_scope();
@@ -651,10 +669,14 @@ impl Checker {
             let_types: std::mem::replace(&mut self.let_types, saved_let_types),
             call_targets: std::mem::replace(&mut self.call_targets, saved_call_targets),
             struct_init_names: std::mem::replace(&mut self.struct_init_names, saved_struct_inits),
-            enum_variant_types: std::mem::replace(&mut self.enum_variant_types, saved_enum_variants),
+            enum_variant_types: std::mem::replace(
+                &mut self.enum_variant_types,
+                saved_enum_variants,
+            ),
             closure_ids: std::mem::replace(&mut self.closure_ids, saved_closure_ids),
             fn_value_refs: std::mem::replace(&mut self.fn_value_refs, saved_fn_value_refs),
             dyn_coercions: std::mem::replace(&mut self.dyn_coercions, saved_dyn_coercions),
+            spawn_ids: std::mem::replace(&mut self.spawn_ids, saved_spawn_ids),
         };
 
         if ret != Type::Unit && !returns_on_all_paths {
@@ -665,7 +687,10 @@ impl Checker {
             self.loop_depth = saved_loop;
             self.unsafe_depth = saved_unsafe;
             return Err(Diagnostic::error(
-                format!("function '{}' must return '{}' on all control-flow paths", f.name, ret),
+                format!(
+                    "function '{}' must return '{}' on all control-flow paths",
+                    f.name, ret
+                ),
                 f.span,
             ));
         }
@@ -688,5 +713,4 @@ impl Checker {
         self.unsafe_depth = saved_unsafe;
         Ok(sig)
     }
-
 }

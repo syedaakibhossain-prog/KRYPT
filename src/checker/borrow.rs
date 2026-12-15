@@ -92,7 +92,10 @@ impl Checker {
                 if is_mut {
                     if v.mut_borrowed || v.shared_borrows > 0 {
                         return Err(Diagnostic::error(
-                            format!("cannot borrow '{}' as mutable because it is already borrowed", name),
+                            format!(
+                                "cannot borrow '{}' as mutable because it is already borrowed",
+                                name
+                            ),
                             span,
                         ));
                     }
@@ -112,7 +115,6 @@ impl Checker {
         Ok(target_ty)
     }
 
-
     pub(super) fn ensure_mut_receiver(
         &self,
         receiver: &Expr,
@@ -125,7 +127,8 @@ impl Checker {
                 ExprKind::Var(name) => return self.ensure_mut_var(name, type_label, span),
                 ExprKind::SelfVal => return self.ensure_mut_var("self", type_label, span),
                 ExprKind::Field { object, .. } => {
-                    if let Some(obj_ty) = self.expr_types.get(&(object.span.start, object.span.end)) {
+                    if let Some(obj_ty) = self.expr_types.get(&(object.span.start, object.span.end))
+                    {
                         match obj_ty {
                             Type::Ref { is_mut: false, .. } => {
                                 return Err(Diagnostic::error(
@@ -151,7 +154,8 @@ impl Checker {
                     cur = object.as_ref();
                 }
                 ExprKind::Deref(inner) => {
-                    if let Some(inner_ty) = self.expr_types.get(&(inner.span.start, inner.span.end)) {
+                    if let Some(inner_ty) = self.expr_types.get(&(inner.span.start, inner.span.end))
+                    {
                         match inner_ty {
                             Type::Ref { is_mut: false, .. } => {
                                 return Err(Diagnostic::error(
@@ -298,6 +302,19 @@ impl Checker {
                 span,
             ));
         }
+        let spawn_kind = if info.ty.is_copy() {
+            SpawnCaptureKind::Copy
+        } else {
+            SpawnCaptureKind::Move
+        };
+        if let Err(e) = self.record_spawn_capture(name, &info.ty, depth, spawn_kind, span) {
+            if !info.ty.is_copy() {
+                if let Some(v) = self.lookup_var_mut(name) {
+                    v.state = info.state;
+                }
+            }
+            return Err(e);
+        }
         self.record_capture_if_outer(name, &info.ty, depth, span)?;
         Ok(info.ty)
     }
@@ -308,7 +325,9 @@ impl Checker {
 
     pub(super) fn type_expr_uses_self(te: &TypeExpr) -> bool {
         match &te.kind {
-            TypeExprKind::Named(n, args) => n == "Self" || args.iter().any(Self::type_expr_uses_self),
+            TypeExprKind::Named(n, args) => {
+                n == "Self" || args.iter().any(Self::type_expr_uses_self)
+            }
             TypeExprKind::Ref { inner, .. }
             | TypeExprKind::Ptr { inner, .. }
             | TypeExprKind::Slice(inner) => Self::type_expr_uses_self(inner),
@@ -319,15 +338,18 @@ impl Checker {
         }
     }
 
-    pub(super) fn ensure_dyn_trait_resolved(&mut self, trait_name: &str, span: Span) -> Result<(), Diagnostic> {
+    pub(super) fn ensure_dyn_trait_resolved(
+        &mut self,
+        trait_name: &str,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
         if self.dyn_traits.contains_key(trait_name) {
             return Ok(());
         }
-        let trait_def = self
-            .traits
-            .get(trait_name)
-            .cloned()
-            .ok_or_else(|| Diagnostic::error(format!("unknown trait '{}'", trait_name), span))?;
+        let trait_def =
+            self.traits.get(trait_name).cloned().ok_or_else(|| {
+                Diagnostic::error(format!("unknown trait '{}'", trait_name), span)
+            })?;
 
         let saved_self = self.current_self_ty.take();
         let saved_subst = std::mem::take(&mut self.current_type_subst);
@@ -537,7 +559,9 @@ impl Checker {
                         let concrete = act_inner.as_ref();
                         let type_key = base_type_name(concrete);
                         let raw_name = type_key.split("__").next().unwrap_or(&type_key).to_string();
-                        if !self.trait_impls.contains(&(trait_name.clone(), type_key.clone()))
+                        if !self
+                            .trait_impls
+                            .contains(&(trait_name.clone(), type_key.clone()))
                             && !self.trait_impls.contains(&(trait_name.clone(), raw_name))
                         {
                             return Err(Diagnostic::error(
@@ -562,7 +586,12 @@ impl Checker {
         self.expect_type(expected, actual, span)
     }
 
-    pub(super) fn expect_type(&self, expected: &Type, actual: &Type, span: Span) -> Result<(), Diagnostic> {
+    pub(super) fn expect_type(
+        &self,
+        expected: &Type,
+        actual: &Type,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
         if expected == actual || *actual == Type::Never {
             return Ok(());
         }
@@ -579,7 +608,11 @@ impl Checker {
     pub(super) fn snapshot_states(&self) -> Vec<HashMap<String, OwnershipState>> {
         self.scopes
             .iter()
-            .map(|s| s.iter().map(|(k, v)| (k.clone(), v.state.clone())).collect())
+            .map(|s| {
+                s.iter()
+                    .map(|(k, v)| (k.clone(), v.state.clone()))
+                    .collect()
+            })
             .collect()
     }
 
@@ -612,7 +645,6 @@ impl Checker {
         }
     }
 
-
     pub(super) fn record_capture_if_outer(
         &mut self,
         name: &str,
@@ -630,7 +662,9 @@ impl Checker {
                         ),
                         span,
                     )
-                    .with_hint("only Copy values (numbers, bool, str, &T) can be captured in closures"));
+                    .with_hint(
+                        "only Copy values (numbers, bool, str, &T) can be captured in closures",
+                    ));
                 }
                 caps.insert(name.to_string(), ty.clone());
             }
@@ -804,6 +838,7 @@ impl Checker {
         let saved_closure_ids = std::mem::take(&mut self.closure_ids);
         let saved_fn_value_refs = std::mem::take(&mut self.fn_value_refs);
         let saved_dyn_coercions = std::mem::take(&mut self.dyn_coercions);
+        let saved_spawn_ids = std::mem::take(&mut self.spawn_ids);
 
         let body_res = self.check_expr(body, expected_ret.as_ref());
         self.current_return = saved_return;
@@ -820,10 +855,14 @@ impl Checker {
             let_types: std::mem::replace(&mut self.let_types, saved_let_types),
             call_targets: std::mem::replace(&mut self.call_targets, saved_call_targets),
             struct_init_names: std::mem::replace(&mut self.struct_init_names, saved_struct_inits),
-            enum_variant_types: std::mem::replace(&mut self.enum_variant_types, saved_enum_variants),
+            enum_variant_types: std::mem::replace(
+                &mut self.enum_variant_types,
+                saved_enum_variants,
+            ),
             closure_ids: std::mem::replace(&mut self.closure_ids, saved_closure_ids),
             fn_value_refs: std::mem::replace(&mut self.fn_value_refs, saved_fn_value_refs),
             dyn_coercions: std::mem::replace(&mut self.dyn_coercions, saved_dyn_coercions),
+            spawn_ids: std::mem::replace(&mut self.spawn_ids, saved_spawn_ids),
         };
 
         self.pop_scope();
@@ -847,5 +886,488 @@ impl Checker {
         };
         self.register_generic_type(&fn_ty);
         Ok(fn_ty)
+    }
+
+    pub(super) fn expr_root_var(expr: &Expr) -> Option<&str> {
+        let mut cur = expr;
+        loop {
+            match &cur.kind {
+                ExprKind::Var(n) => return Some(n.as_str()),
+                ExprKind::SelfVal => return Some("self"),
+                ExprKind::Field { object, .. } => cur = object.as_ref(),
+                ExprKind::Deref(inner) => cur = inner.as_ref(),
+                _ => return None,
+            }
+        }
+    }
+
+    pub(super) fn contains_borrowed_refs(ty: &Type) -> bool {
+        match ty {
+            Type::Ref { .. } | Type::Slice(_) => true,
+            Type::Vec(t)
+            | Type::Box(t)
+            | Type::Option(t)
+            | Type::JoinHandle(t)
+            | Type::Channel(t)
+            | Type::Mutex(t) => Self::contains_borrowed_refs(t),
+            Type::Result(a, b) | Type::HashMap(a, b) => {
+                Self::contains_borrowed_refs(a) || Self::contains_borrowed_refs(b)
+            }
+            Type::Fn { params, ret } => {
+                params.iter().any(Self::contains_borrowed_refs) || Self::contains_borrowed_refs(ret)
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn contains_join_handle(ty: &Type) -> bool {
+        match ty {
+            Type::JoinHandle(_) => true,
+            Type::Vec(t) | Type::Box(t) | Type::Option(t) | Type::Ref { inner: t, .. } => {
+                Self::contains_join_handle(t)
+            }
+            Type::Result(a, b) | Type::HashMap(a, b) => {
+                Self::contains_join_handle(a) || Self::contains_join_handle(b)
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn is_send(&self, ty: &Type) -> bool {
+        match ty {
+            Type::Unit
+            | Type::Bool
+            | Type::I8
+            | Type::I16
+            | Type::I32
+            | Type::I64
+            | Type::Isize
+            | Type::U8
+            | Type::U16
+            | Type::U32
+            | Type::U64
+            | Type::Usize
+            | Type::F32
+            | Type::F64
+            | Type::Str
+            | Type::OwnedString
+            | Type::Tensor
+            | Type::Never => true,
+            Type::Vec(t) | Type::Box(t) | Type::Option(t) | Type::JoinHandle(t) => self.is_send(t),
+            Type::Result(a, b) | Type::HashMap(a, b) => self.is_send(a) && self.is_send(b),
+            Type::Channel(t) | Type::Mutex(t) => {
+                self.is_send(t) && !Self::contains_borrowed_refs(t)
+            }
+            Type::Ref {
+                is_mut: false,
+                inner,
+            }
+            | Type::Slice(inner) => self.is_sync(inner),
+            Type::Ref {
+                is_mut: true,
+                inner,
+            } => self.is_send(inner),
+            Type::Struct(sname) => self
+                .structs
+                .get(sname)
+                .map_or(false, |s| s.fields.iter().all(|(_, fty)| self.is_send(fty))),
+            Type::Enum(ename) => self.enums.get(ename).map_or(false, |e| {
+                e.variants
+                    .iter()
+                    .all(|v| v.fields.iter().all(|fty| self.is_send(fty)))
+            }),
+            Type::RawPtr { .. }
+            | Type::Fn { .. }
+            | Type::DynTrait(_)
+            | Type::TypeParam(_)
+            | Type::Tape
+            | Type::Var => false,
+        }
+    }
+
+    pub(super) fn is_sync(&self, ty: &Type) -> bool {
+        match ty {
+            Type::Unit
+            | Type::Bool
+            | Type::I8
+            | Type::I16
+            | Type::I32
+            | Type::I64
+            | Type::Isize
+            | Type::U8
+            | Type::U16
+            | Type::U32
+            | Type::U64
+            | Type::Usize
+            | Type::F32
+            | Type::F64
+            | Type::Str
+            | Type::OwnedString
+            | Type::Tensor
+            | Type::Never => true,
+            Type::Vec(t) | Type::Box(t) | Type::Option(t) | Type::Slice(t) => self.is_sync(t),
+            Type::Result(a, b) | Type::HashMap(a, b) => self.is_sync(a) && self.is_sync(b),
+            Type::Channel(t) | Type::Mutex(t) => {
+                self.is_send(t) && !Self::contains_borrowed_refs(t)
+            }
+            Type::Ref {
+                is_mut: false,
+                inner,
+            } => self.is_sync(inner),
+            Type::Struct(sname) => self
+                .structs
+                .get(sname)
+                .map_or(false, |s| s.fields.iter().all(|(_, fty)| self.is_sync(fty))),
+            Type::Enum(ename) => self.enums.get(ename).map_or(false, |e| {
+                e.variants
+                    .iter()
+                    .all(|v| v.fields.iter().all(|fty| self.is_sync(fty)))
+            }),
+            Type::JoinHandle(_)
+            | Type::Tape
+            | Type::Var
+            | Type::Ref { is_mut: true, .. }
+            | Type::RawPtr { .. }
+            | Type::Fn { .. }
+            | Type::DynTrait(_)
+            | Type::TypeParam(_) => false,
+        }
+    }
+
+    pub(super) fn record_spawn_capture(
+        &mut self,
+        name: &str,
+        ty: &Type,
+        var_depth: usize,
+        requested_kind: SpawnCaptureKind,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        let Some(&(par_depth, spawn_depth, _)) = self
+            .spawn_captures
+            .last()
+            .map(|x| (&x.0, &x.1, ()))
+            .as_ref()
+            .map(|_| self.spawn_captures.last().unwrap())
+        else {
+            return Ok(());
+        };
+        if var_depth >= spawn_depth {
+            return Ok(());
+        }
+
+        let final_kind = if requested_kind == SpawnCaptureKind::MutRef {
+            if var_depth > par_depth {
+                return Err(Diagnostic::error(
+                    format!(
+                        "variable '{}' mutably borrowed by 'spawn' must be declared outside the 'parallel:' block",
+                        name
+                    ),
+                    span,
+                ));
+            }
+            if !self.is_send(ty) {
+                return Err(Diagnostic::error(
+                    format!(
+                        "type '{}' of '{}' cannot cross threads safely (not Send)",
+                        ty, name
+                    ),
+                    span,
+                ));
+            }
+            if let Some(existing) = self.spawn_captures.last().unwrap().2.get(name) {
+                if existing.kind == SpawnCaptureKind::MutRef {
+                    return Ok(());
+                }
+            }
+            if let Some(v) = self.lookup_var_mut(name) {
+                if v.mut_borrowed || v.shared_borrows > 0 {
+                    return Err(Diagnostic::error(
+                        format!("cannot borrow '{}' as mutable in 'spawn' because it is already borrowed", name),
+                        span,
+                    ));
+                }
+                v.mut_borrowed = true;
+            }
+            if let Some(pb) = self.parallel_borrows.last_mut() {
+                pb.push((name.to_string(), true));
+            }
+            SpawnCaptureKind::MutRef
+        } else if ty.is_copy() {
+            if let Type::Ref {
+                is_mut: false,
+                inner,
+            } = ty
+            {
+                if var_depth > par_depth {
+                    return Err(Diagnostic::error(
+                        format!(
+                            "reference '{}' captured by 'spawn' may not outlive 'parallel:'",
+                            name
+                        ),
+                        span,
+                    ));
+                }
+                if !self.is_sync(inner) {
+                    return Err(Diagnostic::error(
+                        format!(
+                            "type '{}' cannot be shared across threads cleanly (not Sync)",
+                            inner
+                        ),
+                        span,
+                    ));
+                }
+            } else if !self.is_send(ty) {
+                return Err(Diagnostic::error(
+                    format!(
+                        "type '{}' of '{}' cannot be sent across threads (not Send)",
+                        ty, name
+                    ),
+                    span,
+                ));
+            }
+            SpawnCaptureKind::Copy
+        } else {
+            match requested_kind {
+                SpawnCaptureKind::Copy => unreachable!(),
+                SpawnCaptureKind::Move => {
+                    if !self.is_send(ty) {
+                        return Err(Diagnostic::error(
+                            format!(
+                                "type '{}' of '{}' cannot be moved into 'spawn' (not Send)",
+                                ty, name
+                            ),
+                            span,
+                        ));
+                    }
+                    SpawnCaptureKind::Move
+                }
+                SpawnCaptureKind::SharedRef => {
+                    if var_depth > par_depth {
+                        return Err(Diagnostic::error(
+                            format!(
+                                "variable '{}' borrowed by 'spawn' must be declared outside the 'parallel:' block",
+                                name
+                            ),
+                            span,
+                        ));
+                    }
+                    if !self.is_sync(ty) {
+                        return Err(Diagnostic::error(
+                            format!(
+                                "type '{}' of '{}' cannot be shared across threads (not Sync)",
+                                ty, name
+                            ),
+                            span,
+                        ));
+                    }
+                    if let Some(existing) = self.spawn_captures.last().unwrap().2.get(name) {
+                        if existing.kind == SpawnCaptureKind::SharedRef {
+                            return Ok(());
+                        }
+                    }
+                    if let Some(v) = self.lookup_var_mut(name) {
+                        v.shared_borrows += 1;
+                    }
+                    if let Some(pb) = self.parallel_borrows.last_mut() {
+                        pb.push((name.to_string(), false));
+                    }
+                    SpawnCaptureKind::SharedRef
+                }
+                SpawnCaptureKind::MutRef => {
+                    if var_depth > par_depth {
+                        return Err(Diagnostic::error(
+                            format!(
+                                "variable '{}' mutably borrowed by 'spawn' must be declared outside the 'parallel:' block",
+                                name
+                            ),
+                            span,
+                        ));
+                    }
+                    if !self.is_send(ty) {
+                        return Err(Diagnostic::error(
+                            format!(
+                                "type '{}' of '{}' cannot cross threads safely (not Send)",
+                                ty, name
+                            ),
+                            span,
+                        ));
+                    }
+                    if let Some(v) = self.lookup_var_mut(name) {
+                        v.mut_borrowed = true;
+                    }
+                    if let Some(pb) = self.parallel_borrows.last_mut() {
+                        pb.push((name.to_string(), true));
+                    }
+                    SpawnCaptureKind::MutRef
+                }
+            }
+        };
+
+        if let Some((_, _, map)) = self.spawn_captures.last_mut() {
+            map.entry(name.to_string()).or_insert(SpawnCapture {
+                name: name.to_string(),
+                ty: ty.clone(),
+                kind: final_kind,
+            });
+        }
+        Ok(())
+    }
+
+    pub(super) fn upgrade_spawn_field_mut_borrow(
+        &mut self,
+        inner: &Expr,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        let Some(&(par_depth, spawn_depth, _)) = self.spawn_captures.last() else {
+            return Ok(());
+        };
+        let Some(root_name) = Self::expr_root_var(inner) else {
+            return Ok(());
+        };
+        let root_name = root_name.to_string();
+        let Some((info, depth)) = self.lookup_var_with_depth(&root_name) else {
+            return Ok(());
+        };
+        let ty = info.ty.clone();
+        let sb = info.shared_borrows;
+        let mb = info.mut_borrowed;
+        if depth >= spawn_depth || ty.is_copy() {
+            return Ok(());
+        }
+        if depth > par_depth {
+            return Err(Diagnostic::error(
+                format!(
+                    "variable '{}' mutably borrowed by 'spawn' must be declared outside the 'parallel:' block",
+                    root_name
+                ),
+                span,
+            ));
+        }
+        if !self.is_send(&ty) {
+            return Err(Diagnostic::error(
+                format!(
+                    "type '{}' of '{}' cannot cross threads safely (not Send)",
+                    ty, root_name
+                ),
+                span,
+            ));
+        }
+        if mb || sb > 1 {
+            return Err(Diagnostic::error(
+                format!(
+                    "cannot mutably borrow '{}' in 'spawn' because it is already borrowed",
+                    root_name
+                ),
+                span,
+            ));
+        }
+        // Upgrade the SharedRef acquired during check_expr_borrow_read into MutRef
+        if let Some(v) = self.lookup_var_mut(&root_name) {
+            if v.shared_borrows > 0 {
+                v.shared_borrows -= 1;
+            }
+            v.mut_borrowed = true;
+        }
+        if let Some(pb) = self.parallel_borrows.last_mut() {
+            if let Some(entry) = pb
+                .iter_mut()
+                .rev()
+                .find(|(n, is_m)| n == &root_name && !*is_m)
+            {
+                entry.1 = true;
+            } else {
+                pb.push((root_name.clone(), true));
+            }
+        }
+        if let Some((_, _, map)) = self.spawn_captures.last_mut() {
+            if let Some(cap) = map.get_mut(&root_name) {
+                cap.kind = SpawnCaptureKind::MutRef;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_spawn_expr(
+        &mut self,
+        inner: &Expr,
+        span: Span,
+    ) -> Result<Type, Diagnostic> {
+        let Some(&par_depth) = self.parallel_scopes.last() else {
+            return Err(Diagnostic::error(
+                "'spawn' can only be used inside a 'parallel:' block",
+                span,
+            ));
+        };
+        self.needs_threads = true;
+
+        let spawn_depth = self.scopes.len();
+        self.spawn_captures
+            .push((par_depth, spawn_depth, BTreeMap::new()));
+        self.push_scope();
+
+        let saved_loop = self.loop_depth;
+        self.loop_depth = 0;
+        let saved_expr_types = std::mem::take(&mut self.expr_types);
+        let saved_let_types = std::mem::take(&mut self.let_types);
+        let saved_call_targets = std::mem::take(&mut self.call_targets);
+        let saved_struct_inits = std::mem::take(&mut self.struct_init_names);
+        let saved_enum_variants = std::mem::take(&mut self.enum_variant_types);
+        let saved_closure_ids = std::mem::take(&mut self.closure_ids);
+        let saved_fn_value_refs = std::mem::take(&mut self.fn_value_refs);
+        let saved_dyn_coercions = std::mem::take(&mut self.dyn_coercions);
+        let saved_spawn_ids = std::mem::take(&mut self.spawn_ids);
+
+        let res_ty = self.check_expr(inner, None);
+        self.loop_depth = saved_loop;
+
+        let spawn_info = FnTypeInfo {
+            expr_types: std::mem::replace(&mut self.expr_types, saved_expr_types),
+            let_types: std::mem::replace(&mut self.let_types, saved_let_types),
+            call_targets: std::mem::replace(&mut self.call_targets, saved_call_targets),
+            struct_init_names: std::mem::replace(&mut self.struct_init_names, saved_struct_inits),
+            enum_variant_types: std::mem::replace(
+                &mut self.enum_variant_types,
+                saved_enum_variants,
+            ),
+            closure_ids: std::mem::replace(&mut self.closure_ids, saved_closure_ids),
+            fn_value_refs: std::mem::replace(&mut self.fn_value_refs, saved_fn_value_refs),
+            dyn_coercions: std::mem::replace(&mut self.dyn_coercions, saved_dyn_coercions),
+            spawn_ids: std::mem::replace(&mut self.spawn_ids, saved_spawn_ids),
+        };
+
+        self.pop_scope();
+        let (_, _, caps_map) = self.spawn_captures.pop().unwrap();
+
+        let res_ty = res_ty?;
+        if Self::contains_join_handle(&res_ty) || Self::contains_borrowed_refs(&res_ty) {
+            return Err(Diagnostic::error(
+                format!(
+                    "spawned task return type '{}' cannot contain JoinHandle or borrowed references",
+                    res_ty
+                ),
+                span,
+            ));
+        }
+        if !self.is_send(&res_ty) {
+            return Err(Diagnostic::error(
+                format!("spawned task return type '{}' must be Send", res_ty),
+                span,
+            ));
+        }
+
+        let cname = format!("_kr_spawn_{}", self.spawns.len() + 1);
+        let captures: Vec<SpawnCapture> = caps_map.into_values().collect();
+        self.spawns.push(SpawnDef {
+            c_name: cname.clone(),
+            expr: inner.clone(),
+            result_ty: res_ty.clone(),
+            captures,
+            info: spawn_info,
+        });
+        self.spawn_ids.insert((span.start, span.end), cname);
+
+        let jh_ty = Type::JoinHandle(Box::new(res_ty));
+        self.register_generic_type(&jh_ty);
+        Ok(jh_ty)
     }
 }

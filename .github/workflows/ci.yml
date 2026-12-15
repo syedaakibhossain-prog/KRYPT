@@ -21,6 +21,9 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Check Rust formatting
+        run: cargo fmt --check
+
       - name: Run cargo test
         run: cargo test --verbose
 
@@ -39,4 +42,10 @@ jobs:
           cargo run -- run examples/dyn_traits.kr
           cargo run -- test examples/dyn_traits.kr
           cargo run -- fmt --check examples/dyn_traits.kr
+          cargo run -- run examples/parallel_demo.kr
+          cargo run -- test examples/parallel_demo.kr
+          cargo run -- fmt --check examples/parallel_demo.kr
+          cargo run -- run examples/ml_training.kr
+          cargo run -- test examples/ml_training.kr
+          cargo run -- fmt --check examples/ml_training.kr
           (cd examples/modules_demo && cargo run --manifest-path ../../Cargo.toml -- run)

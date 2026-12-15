@@ -72,7 +72,7 @@
       "patterns": [
         {
           "name": "keyword.control.krypt",
-          "match": "\\b(if|elif|else|match|case|while|for|in|break|continue|return)\\b"
+          "match": "\\b(if|elif|else|match|case|while|for|in|break|continue|return|parallel|spawn)\\b"
         },
         {
           "name": "keyword.other.krypt",
@@ -100,7 +100,7 @@
         },
         {
           "name": "support.type.builtin.krypt",
-          "match": "\\b(String|Option|Result|Vec|Box|HashMap)\\b"
+          "match": "\\b(String|Option|Result|Vec|Box|HashMap|JoinHandle|Channel|Mutex|Tensor|Tape|Var)\\b"
         },
         {
           "name": "constant.language.enum.krypt",

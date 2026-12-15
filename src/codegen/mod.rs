@@ -7,6 +7,7 @@ use crate::types::{sanitize_c_ident, Type};
 
 mod expr;
 mod fns;
+mod ml;
 mod runtime;
 mod stmt;
 mod types;
@@ -132,7 +133,6 @@ impl<'a> Codegen<'a> {
             .cloned()
             .unwrap_or(Type::Unit)
     }
-
 }
 
 fn c_fn_name(name: &str) -> String {
@@ -145,14 +145,14 @@ fn c_fn_name(name: &str) -> String {
 
 fn c_ident(name: &str) -> String {
     match name {
-        "auto" | "break" | "case" | "char" | "const" | "continue" | "default" | "do"
-        | "double" | "else" | "enum" | "extern" | "float" | "for" | "goto" | "if"
-        | "inline" | "int" | "long" | "register" | "restrict" | "return" | "short"
-        | "signed" | "sizeof" | "static" | "struct" | "switch" | "typedef" | "union"
-        | "unsigned" | "void" | "volatile" | "while" | "_Bool" | "_Complex" | "_Imaginary"
-        | "bool" | "true" | "false" | "NULL" | "stdin" | "stdout" | "stderr" | "FILE"
-        | "size_t" | "ptrdiff_t" | "int8_t" | "int16_t" | "int32_t" | "int64_t"
-        | "uint8_t" | "uint16_t" | "uint32_t" | "uint64_t" | "intptr_t" | "uintptr_t" => {
+        "auto" | "break" | "case" | "char" | "const" | "continue" | "default" | "do" | "double"
+        | "else" | "enum" | "extern" | "float" | "for" | "goto" | "if" | "inline" | "int"
+        | "long" | "register" | "restrict" | "return" | "short" | "signed" | "sizeof"
+        | "static" | "struct" | "switch" | "typedef" | "union" | "unsigned" | "void"
+        | "volatile" | "while" | "_Bool" | "_Complex" | "_Imaginary" | "bool" | "true"
+        | "false" | "NULL" | "stdin" | "stdout" | "stderr" | "FILE" | "size_t" | "ptrdiff_t"
+        | "int8_t" | "int16_t" | "int32_t" | "int64_t" | "uint8_t" | "uint16_t" | "uint32_t"
+        | "uint64_t" | "intptr_t" | "uintptr_t" => {
             format!("kr_kw_{}", name)
         }
         _ => name.to_string(),
@@ -178,7 +178,12 @@ fn mono_fn_signature_c(mf: &MonoFn) -> String {
     } else {
         parts.join(", ")
     };
-    format!("static {} {}({})", c_type(&mf.sig.return_type), cname, params_str)
+    format!(
+        "static {} {}({})",
+        c_type(&mf.sig.return_type),
+        cname,
+        params_str
+    )
 }
 
 fn c_type(ty: &Type) -> String {
@@ -199,6 +204,9 @@ fn c_type(ty: &Type) -> String {
         Type::F64 => "double".to_string(),
         Type::Str => "const char*".to_string(),
         Type::OwnedString => "KryptString".to_string(),
+        Type::Tensor => "KryptTensor".to_string(),
+        Type::Tape => "KryptTape".to_string(),
+        Type::Var => "KryptVar".to_string(),
         Type::Ref { is_mut, inner } => {
             if let Type::DynTrait(t) = inner.as_ref() {
                 format!("kr_Dyn_{}", sanitize_c_ident(t))
@@ -221,11 +229,12 @@ fn c_type(ty: &Type) -> String {
         | Type::Vec(_)
         | Type::Box(_)
         | Type::HashMap(_, _)
+        | Type::JoinHandle(_)
+        | Type::Channel(_)
+        | Type::Mutex(_)
         | Type::Option(_)
         | Type::Result(_, _)
-        | Type::Fn { .. } => {
-            ty.mangle_c_ident()
-        }
+        | Type::Fn { .. } => ty.mangle_c_ident(),
         Type::TypeParam(_) => "void*".to_string(),
     }
 }
@@ -247,15 +256,20 @@ fn uses_incomplete_value_type(ty: &Type) -> bool {
     }
 }
 
-fn type_deps_ready(ty: &Type, user_emitted: &BTreeSet<String>, opt_emitted: &BTreeSet<Type>) -> bool {
+fn type_deps_ready(
+    ty: &Type,
+    user_emitted: &BTreeSet<String>,
+    opt_emitted: &BTreeSet<Type>,
+) -> bool {
     match ty {
         Type::Struct(n) | Type::Enum(n) => user_emitted.contains(n),
         Type::Option(inner) => {
             opt_emitted.contains(ty)
-                || (!uses_incomplete_value_type(inner) || match inner.as_ref() {
-                    Type::Struct(n) | Type::Enum(n) => user_emitted.contains(n),
-                    _ => true,
-                })
+                || (!uses_incomplete_value_type(inner)
+                    || match inner.as_ref() {
+                        Type::Struct(n) | Type::Enum(n) => user_emitted.contains(n),
+                        _ => true,
+                    })
         }
         Type::Result(_, _) => opt_emitted.contains(ty),
         // Pointers / Vec / Box / Slice are always ready

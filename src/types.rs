@@ -19,12 +19,24 @@ pub enum Type {
     F64,
     Str,
     OwnedString,
-    Ref { is_mut: bool, inner: Box<Type> },
-    RawPtr { is_mut: bool, inner: Box<Type> },
+    Ref {
+        is_mut: bool,
+        inner: Box<Type>,
+    },
+    RawPtr {
+        is_mut: bool,
+        inner: Box<Type>,
+    },
     Slice(Box<Type>),
     Vec(Box<Type>),
     Box(Box<Type>),
     HashMap(Box<Type>, Box<Type>),
+    JoinHandle(Box<Type>),
+    Channel(Box<Type>),
+    Mutex(Box<Type>),
+    Tensor,
+    Tape,
+    Var,
     DynTrait(String),
     Struct(String),
     Enum(String),
@@ -60,6 +72,7 @@ impl Type {
             | Type::Str
             | Type::RawPtr { .. }
             | Type::Slice(_)
+            | Type::Var
             | Type::Fn { .. }
             | Type::Never => true,
             Type::Ref { is_mut, .. } => !is_mut,
@@ -67,6 +80,11 @@ impl Type {
             | Type::Vec(_)
             | Type::Box(_)
             | Type::HashMap(_, _)
+            | Type::JoinHandle(_)
+            | Type::Channel(_)
+            | Type::Mutex(_)
+            | Type::Tensor
+            | Type::Tape
             | Type::DynTrait(_)
             | Type::Struct(_)
             | Type::Enum(_)
@@ -113,7 +131,15 @@ impl Type {
         enums: &BTreeMap<String, EnumInfo>,
     ) -> bool {
         match self {
-            Type::OwnedString | Type::Vec(_) | Type::Box(_) | Type::HashMap(_, _) => true,
+            Type::OwnedString
+            | Type::Vec(_)
+            | Type::Box(_)
+            | Type::HashMap(_, _)
+            | Type::JoinHandle(_)
+            | Type::Channel(_)
+            | Type::Mutex(_)
+            | Type::Tensor
+            | Type::Tape => true,
             Type::Struct(name) => structs
                 .get(name)
                 .map(|s| s.fields.iter().any(|(_, ty)| ty.needs_drop(structs, enums)))
@@ -170,6 +196,12 @@ impl Type {
             Type::Vec(inner) => format!("Vec_{}", inner.mangle_c_ident()),
             Type::Box(inner) => format!("Box_{}", inner.mangle_c_ident()),
             Type::HashMap(k, v) => format!("HashMap_{}_{}", k.mangle_c_ident(), v.mangle_c_ident()),
+            Type::JoinHandle(inner) => format!("JoinHandle_{}", inner.mangle_c_ident()),
+            Type::Channel(inner) => format!("Channel_{}", inner.mangle_c_ident()),
+            Type::Mutex(inner) => format!("Mutex_{}", inner.mangle_c_ident()),
+            Type::Tensor => "Tensor".to_string(),
+            Type::Tape => "Tape".to_string(),
+            Type::Var => "Var".to_string(),
             Type::DynTrait(t) => format!("Dyn_{}", sanitize_c_ident(t)),
             Type::Struct(n) | Type::Enum(n) => sanitize_c_ident(n),
             Type::Option(inner) => format!("Option_{}", inner.mangle_c_ident()),
@@ -207,7 +239,12 @@ impl Type {
             Type::Slice(inner) => Type::Slice(Box::new(inner.substitute(map))),
             Type::Vec(inner) => Type::Vec(Box::new(inner.substitute(map))),
             Type::Box(inner) => Type::Box(Box::new(inner.substitute(map))),
-            Type::HashMap(k, v) => Type::HashMap(Box::new(k.substitute(map)), Box::new(v.substitute(map))),
+            Type::HashMap(k, v) => {
+                Type::HashMap(Box::new(k.substitute(map)), Box::new(v.substitute(map)))
+            }
+            Type::JoinHandle(inner) => Type::JoinHandle(Box::new(inner.substitute(map))),
+            Type::Channel(inner) => Type::Channel(Box::new(inner.substitute(map))),
+            Type::Mutex(inner) => Type::Mutex(Box::new(inner.substitute(map))),
             Type::Option(inner) => Type::Option(Box::new(inner.substitute(map))),
             Type::Result(ok, err) => {
                 Type::Result(Box::new(ok.substitute(map)), Box::new(err.substitute(map)))
@@ -223,7 +260,13 @@ impl Type {
 
 pub fn sanitize_c_ident(s: &str) -> String {
     s.chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect()
 }
 
@@ -264,6 +307,12 @@ impl fmt::Display for Type {
             Type::Vec(inner) => write!(f, "Vec[{}]", inner),
             Type::Box(inner) => write!(f, "Box[{}]", inner),
             Type::HashMap(k, v) => write!(f, "HashMap[{}, {}]", k, v),
+            Type::JoinHandle(inner) => write!(f, "JoinHandle[{}]", inner),
+            Type::Channel(inner) => write!(f, "Channel[{}]", inner),
+            Type::Mutex(inner) => write!(f, "Mutex[{}]", inner),
+            Type::Tensor => write!(f, "Tensor"),
+            Type::Tape => write!(f, "Tape"),
+            Type::Var => write!(f, "Var"),
             Type::DynTrait(t) => write!(f, "dyn {}", t),
             Type::Struct(name) | Type::Enum(name) => write!(f, "{}", name),
             Type::Option(inner) => write!(f, "Option[{}]", inner),

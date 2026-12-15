@@ -1,4 +1,4 @@
-# Krypt Language Specification (v0.3.6)
+# Krypt Language Specification (v0.4.0)
 
 **Krypt** (`.kr`) is a statically typed, compiled systems programming language combining **Pythonic readability** (significant indentation, `def`, `:`, concise type inference) with **Rust-inspired safety and zero-cost abstractions** (value semantics, ownership, simplified borrowing, algebraic data types, traits, monomorphized generics, pattern matching, and isolated `unsafe` FFI), compiling via C99 + GCC to native binaries.
 
@@ -24,7 +24,7 @@
 - **Keywords**:
   `def`, `fn`, `let`, `mut`, `struct`, `enum`, `trait`, `impl`, `dyn`, `self`, `match`, `case`,
   `if`, `elif`, `else`, `while`, `for`, `in`, `break`, `continue`, `return`,
-  `and`, `or`, `not`, `true`, `false`, `as`, `unsafe`, `extern`, `import`
+  `and`, `or`, `not`, `true`, `false`, `as`, `unsafe`, `extern`, `import`, `parallel`, `spawn`
 
 ---
 
@@ -51,11 +51,13 @@
   - `Box[T]` — Owned single-value heap allocation (`Box.new(v)`, `*b`, `.into_inner()`), enabling recursive data structures.
 - **Functions & Closures**: `fn(T1, T2) -> R` first-class function values, `|x| expr` closures (with stack capture of `Copy` variables and escape checks), and higher-order `.map()`, `.filter()`, `.any()`, `.all()`, `.for_each()` on `Vec[T]` and `&[T]`.
 - **Dynamic Dispatch (`dyn Trait`)**: `&dyn Trait` and `&mut dyn Trait` fat-pointer vtable objects (`{ void* data; const VTable_Trait* vtable; }`) for object-safe `&self`/`&mut self` traits, supporting coercions from `&Concrete` / `&mut Concrete` and `Vec[&dyn Trait]`.
-- **Strings**: `str` and `String` provide `.len()`, `.contains()`, `.starts_with()`, `.ends_with()`, `.trim()`, `.split()`, `.clone()`, `.as_str()`, and `.push_str()`.
+- **Strings**: `str` and `String` provide `.len()`, `.contains()`, `.starts_with()`, `.ends_with()`, `.trim()`, `.split()`, `.clone()`, `.as_str()`, and `.push_str()`. `str` and `String` / `&String` / `&str` compare seamlessly with `==` and `!=`, as do unit-only enums.
+- **Built-in Machine Learning Types**: `Tensor` (owned heap 2D `f64` matrix with RAII drop, `Send + Sync`), `Tape` (owned reverse-mode autograd graph arena, `!Send + !Sync`), and `Var` (`Copy` node handle, `!Send + !Sync`).
+- **Concurrency Types**: `JoinHandle[T]` (scoped, non-escaping linear thread handle auto-joined at `parallel:` exit or scope drop), `Channel[T]` (thread-safe MPMC blocking queue), and `Mutex[T]` (mutual-exclusion guard with `.with(|v| ...)` / `.get()` / `.set()`).
 - **Structs & Enums**: User-defined product types (`struct`) and tagged unions (`enum`), supporting generic parameters (`struct Pair[A, B]:`) and `impl` / `trait` methods. Both move by default unless borrowed via `&` / `&mut`.
 - **Built-in ADTs**:
-  - `Option[T]` (`Some(value)`, `None`)
-  - `Result[T, E]` (`Ok(value)`, `Err(error)`)
+  - `Option[T]` (`Some(value)`, `None`), supporting `.is_some()`, `.is_none()`, `.unwrap_or(default)`
+  - `Result[T, E]` (`Ok(value)`, `Err(error)`), supporting `.is_ok()`, `.is_err()`, `.unwrap_or(default)`
   - Both support `?` early-return error propagation.
 
 ---
@@ -80,11 +82,20 @@
   - `std.fs` (`read_to_string`, `write_file`, `exists`)
   - `std.io` (`read_line`, `eprintln`, `eprint`)
   - `std.env` (`args`, `var`)
-- **C FFI**: `extern "C":` declarations callable inside `unsafe:` blocks.
+  - `std.ml` (`load_csv`, `slice_train`, `slice_test`, `standardize`, `minmax_scale`, `mse`, `accuracy`, `adam_step`)
+- **C FFI & Auto-Linking**: `extern "C":` declarations callable inside `unsafe:` blocks. `kryptc` automatically links `-lm` and `-pthread` when ML or thread primitives are used.
 
 ---
 
-## 6. Roadmap
+## 6. Structured Concurrency (`parallel:` / `spawn`)
 
-- **v0.1 – v0.3.6 (Implemented)**: Indentation-aware lexer, recursive-descent/Pratt parser, ownership & borrow checker (including borrow-aware struct field reads and root mutability tracing), C99 RAII codegen, `impl` methods, traits, `&dyn Trait` vtable dispatch, monomorphized generics, `Vec[T]`/`&[T]`/`Box[T]`/`HashMap[K, V]`, string helpers, closures (`fn(T) -> U`) & higher-order collection methods, `unsafe:`/`*T`/`extern "C"`, multi-file `import` + `krypt.toml`, `?` operator, `std.fs`/`std.io`/`std.env`, `@test` runner (`kryptc test`), formatter (`kryptc fmt`), and built-in LSP server (`kryptc lsp`).
-- **v0.4 (Next)**: Optional Cranelift/LLVM direct native backend alongside C99 output.
+1. **Structured Region**: `spawn <expr>` is only valid inside a lexical `parallel:` block and yields a `JoinHandle[T]`.
+2. **Non-Escaping Handles**: `JoinHandle[T]` values cannot be returned, stored in outer variables/collections, or transferred into another `spawn`. Any unjoined handle in scope is automatically joined at the end of its `parallel:` block (in reverse declaration order).
+3. **`Send` / `Sync` & Borrow Locking**: Moving values into `spawn` or sharing them via `Channel[T]`/`Mutex[T]` requires `Send`; sharing `&T` across `spawn` requires `Sync` and excludes borrowed references from escaping their `parallel:` stack frame. Active `spawn` borrows remain locked across the entire `parallel:` region until all tasks finish.
+
+---
+
+## 7. Roadmap
+
+- **v0.1 – v0.4.0 (Implemented)**: Indentation-aware lexer, recursive-descent/Pratt parser, ownership & borrow checker (borrow-aware struct field reads & root mutability tracing), C99 RAII codegen, `impl` methods, traits, `&dyn Trait` vtable dispatch, monomorphized generics, `Vec[T]`/`&[T]`/`Box[T]`/`HashMap[K, V]`, mixed `String`/`str` & unit-enum equality, `Option`/`Result` helper methods, closures & higher-order collection methods, `unsafe:`/`*T`/`extern "C"`, multi-file `import` + `krypt.toml`, `?` operator, `std.fs`/`std.io`/`std.env`/`std.ml`, built-in `Tensor` & reverse-mode `Tape`/`Var` autograd with `.ktensor` persistence, structured `parallel:` / `spawn` / `Channel[T]` / `Mutex[T]` concurrency, `@test` runner (`kryptc test`), formatter (`kryptc fmt`), and multi-file LSP server (`kryptc lsp`).
+- **v0.5 (Next)**: Optional Cranelift/LLVM direct native backend alongside C99 output.

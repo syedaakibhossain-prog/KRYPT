@@ -4,7 +4,6 @@ use std::io::{self, BufRead, BufReader, BufWriter, Write};
 use crate::checker::CheckedModule;
 use crate::types::Type;
 
-
 mod json;
 
 use json::*;
@@ -45,7 +44,10 @@ impl LspServer {
                         (
                             "capabilities".to_string(),
                             Json::Obj(vec![
-                                ("textDocumentSync".to_string(), Json::Num(1.0, "1".to_string())),
+                                (
+                                    "textDocumentSync".to_string(),
+                                    Json::Num(1.0, "1".to_string()),
+                                ),
                                 ("hoverProvider".to_string(), Json::Bool(true)),
                             ]),
                         ),
@@ -155,7 +157,7 @@ impl LspServer {
         let text = self.docs.get(uri)?;
         let offset = lsp_pos_to_offset(text, line, character);
 
-        let checked = crate::check_source(text).ok()?;
+        let checked = check_for_lsp(uri, text).ok()?;
         let hover_text = hover_info_at(&checked, text, offset)?;
         Some(Json::Obj(vec![(
             "contents".to_string(),
@@ -188,8 +190,46 @@ fn empty_diagnostics(uri: &str) -> String {
     .to_json_string()
 }
 
+fn check_for_lsp(uri: &str, text: &str) -> Result<CheckedModule, crate::span::Diagnostic> {
+    if let Some(path) = uri_to_path(uri) {
+        if path.is_file() {
+            return crate::check_file_with_override(&path, text);
+        }
+    }
+    crate::check_source(text)
+}
+
+fn uri_to_path(uri: &str) -> Option<std::path::PathBuf> {
+    let rest = uri.strip_prefix("file://")?;
+    let mut decoded = String::with_capacity(rest.len());
+    let bytes = rest.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(val) = u8::from_str_radix(hex, 16) {
+                    decoded.push(val as char);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        decoded.push(bytes[i] as char);
+        i += 1;
+    }
+    // Strip leading '/' on Windows drive paths like `/C:/foo`
+    if decoded.len() >= 3
+        && decoded.starts_with('/')
+        && decoded.as_bytes()[1].is_ascii_alphabetic()
+        && decoded.as_bytes()[2] == b':'
+    {
+        decoded.remove(0);
+    }
+    Some(std::path::PathBuf::from(decoded))
+}
+
 fn publish_diagnostics(uri: &str, text: &str) -> String {
-    let diags = match crate::check_source(text) {
+    let diags = match check_for_lsp(uri, text) {
         Ok(_) => Vec::new(),
         Err(diag) => {
             let (sl, sc, el, ec) = if diag.span.line > 0 {

@@ -43,3 +43,11 @@ def main():
 ```
 
 > **Shortcut:** Inside functions returning `Result` or `Option`, use the postfix `?` operator (Chapter 20) instead of writing verbose `match` boilerplate for every step.
+
+### Convenience Methods (`Option` & `Result`)
+
+For quick branching or Copy fallbacks without a full `match`:
+
+- On `Option[T]`: `.is_some() -> bool`, `.is_none() -> bool`, `.unwrap_or(default: T) -> T` (for `Copy` inner types)
+- On `Result[T, E]`: `.is_ok() -> bool`, `.is_err() -> bool`, `.unwrap_or(default: T) -> T` (for `Copy` `Ok` types)
+- String equality (`==` / `!=`) works directly across `str`, `String`, `&String`, and `&str`, and unit-only enums also compare directly with `==` / `!=`.

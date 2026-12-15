@@ -86,7 +86,8 @@ pub fn init_project(dir: &Path, name: &str) -> Result<(), String> {
         "[package]\nname = \"{}\"\nversion = \"0.1.0\"\nentry = \"src/main.kr\"\n\n[build]\nlibs = []\ncc_flags = []\n",
         name
     );
-    fs::write(&toml_path, toml_content).map_err(|e| format!("failed to write krypt.toml: {}", e))?;
+    fs::write(&toml_path, toml_content)
+        .map_err(|e| format!("failed to write krypt.toml: {}", e))?;
 
     let main_kr = format!(
         "def main() -> i64:\n    println(\"Hello from {}!\")\n    return 0\n",

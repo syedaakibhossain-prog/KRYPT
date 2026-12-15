@@ -15,6 +15,87 @@ impl<'a> Codegen<'a> {
         self.line("#include <stdbool.h>");
         self.line("#include <string.h>");
         self.line("#include <inttypes.h>");
+        if self.checked.needs_math {
+            self.line("#include <math.h>");
+        }
+        if self.checked.needs_threads {
+            self.line("#ifdef _WIN32");
+            self.line("#ifndef WIN32_LEAN_AND_MEAN");
+            self.line("#define WIN32_LEAN_AND_MEAN");
+            self.line("#endif");
+            self.line("#include <windows.h>");
+            self.line("typedef HANDLE krypt_thread_t;");
+            self.line("typedef CRITICAL_SECTION krypt_mutex_t;");
+            self.line("typedef CONDITION_VARIABLE krypt_cond_t;");
+            self.line("typedef DWORD (WINAPI *krypt_thread_fn)(LPVOID);");
+            self.line(
+                "static void krypt_mutex_init(krypt_mutex_t* m) { InitializeCriticalSection(m); }",
+            );
+            self.line(
+                "static void krypt_mutex_destroy(krypt_mutex_t* m) { DeleteCriticalSection(m); }",
+            );
+            self.line(
+                "static void krypt_mutex_lock(krypt_mutex_t* m) { EnterCriticalSection(m); }",
+            );
+            self.line(
+                "static void krypt_mutex_unlock(krypt_mutex_t* m) { LeaveCriticalSection(m); }",
+            );
+            self.line(
+                "static void krypt_cond_init(krypt_cond_t* c) { InitializeConditionVariable(c); }",
+            );
+            self.line("static void krypt_cond_destroy(krypt_cond_t* c) { (void)c; }");
+            self.line("static void krypt_cond_wait(krypt_cond_t* c, krypt_mutex_t* m) { SleepConditionVariableCS(c, m, INFINITE); }");
+            self.line(
+                "static void krypt_cond_signal(krypt_cond_t* c) { WakeConditionVariable(c); }",
+            );
+            self.line("static void krypt_cond_broadcast(krypt_cond_t* c) { WakeAllConditionVariable(c); }");
+            self.line("static krypt_thread_t krypt_thread_create(krypt_thread_fn fn, void* arg) {");
+            self.line("    HANDLE h = CreateThread(NULL, 0, fn, arg, 0, NULL);");
+            self.line(
+                "    if (!h) { fprintf(stderr, \"panic: failed to create thread\\n\"); exit(1); }",
+            );
+            self.line("    return h;");
+            self.line("}");
+            self.line("static void krypt_thread_join(krypt_thread_t t) { WaitForSingleObject(t, INFINITE); CloseHandle(t); }");
+            self.line("#define KRYPT_THREAD_RET DWORD WINAPI");
+            self.line("#define KRYPT_THREAD_DONE return 0");
+            self.line("#else");
+            self.line("#include <pthread.h>");
+            self.line("typedef pthread_t krypt_thread_t;");
+            self.line("typedef pthread_mutex_t krypt_mutex_t;");
+            self.line("typedef pthread_cond_t krypt_cond_t;");
+            self.line("typedef void* (*krypt_thread_fn)(void*);");
+            self.line(
+                "static void krypt_mutex_init(krypt_mutex_t* m) { pthread_mutex_init(m, NULL); }",
+            );
+            self.line(
+                "static void krypt_mutex_destroy(krypt_mutex_t* m) { pthread_mutex_destroy(m); }",
+            );
+            self.line("static void krypt_mutex_lock(krypt_mutex_t* m) { pthread_mutex_lock(m); }");
+            self.line(
+                "static void krypt_mutex_unlock(krypt_mutex_t* m) { pthread_mutex_unlock(m); }",
+            );
+            self.line(
+                "static void krypt_cond_init(krypt_cond_t* c) { pthread_cond_init(c, NULL); }",
+            );
+            self.line(
+                "static void krypt_cond_destroy(krypt_cond_t* c) { pthread_cond_destroy(c); }",
+            );
+            self.line("static void krypt_cond_wait(krypt_cond_t* c, krypt_mutex_t* m) { pthread_cond_wait(c, m); }");
+            self.line("static void krypt_cond_signal(krypt_cond_t* c) { pthread_cond_signal(c); }");
+            self.line(
+                "static void krypt_cond_broadcast(krypt_cond_t* c) { pthread_cond_broadcast(c); }",
+            );
+            self.line("static krypt_thread_t krypt_thread_create(krypt_thread_fn fn, void* arg) {");
+            self.line("    pthread_t t;");
+            self.line("    if (pthread_create(&t, NULL, fn, arg) != 0) { fprintf(stderr, \"panic: failed to create thread\\n\"); exit(1); }");
+            self.line("    return t;");
+            self.line("}");
+            self.line("static void krypt_thread_join(krypt_thread_t t) { pthread_join(t, NULL); }");
+            self.line("#define KRYPT_THREAD_RET void*");
+            self.line("#define KRYPT_THREAD_DONE return NULL");
+            self.line("#endif");
+        }
         self.line("");
         self.line("typedef struct {");
         self.line("    char* data;");
@@ -127,8 +208,10 @@ impl<'a> Codegen<'a> {
         self.line("    return (s && s->data) ? s->data : \"\";");
         self.line("}");
         self.line("");
+        if self.checked.uses_ml {
+            self.emit_ml_core_runtime();
+        }
     }
-
 
     pub(super) fn emit_std_helpers(&mut self) {
         if self.checked.std_modules.contains("fs") {
@@ -144,8 +227,8 @@ impl<'a> Codegen<'a> {
                 .result_types
                 .contains(&(Type::OwnedString, Type::Str))
             {
-                let res_name = Type::Result(Box::new(Type::OwnedString), Box::new(Type::Str))
-                    .mangle_c_ident();
+                let res_name =
+                    Type::Result(Box::new(Type::OwnedString), Box::new(Type::Str)).mangle_c_ident();
                 self.line(&format!(
                     "static {} krypt_fs_read_to_string(const char* path) {{",
                     res_name
@@ -170,11 +253,7 @@ impl<'a> Codegen<'a> {
                 self.line("");
             }
 
-            if self
-                .checked
-                .result_types
-                .contains(&(Type::Unit, Type::Str))
-            {
+            if self.checked.result_types.contains(&(Type::Unit, Type::Str)) {
                 let res_name =
                     Type::Result(Box::new(Type::Unit), Box::new(Type::Str)).mangle_c_ident();
                 self.line(&format!(
@@ -201,8 +280,8 @@ impl<'a> Codegen<'a> {
                 .result_types
                 .contains(&(Type::OwnedString, Type::Str))
         {
-            let res_name = Type::Result(Box::new(Type::OwnedString), Box::new(Type::Str))
-                .mangle_c_ident();
+            let res_name =
+                Type::Result(Box::new(Type::OwnedString), Box::new(Type::Str)).mangle_c_ident();
             self.line(&format!("static {} krypt_io_read_line(void) {{", res_name));
             self.line(&format!("    {} out;", res_name));
             self.line("    size_t cap = 64, len = 0;");
@@ -229,7 +308,10 @@ impl<'a> Codegen<'a> {
             if self.checked.vec_types.contains(&Type::OwnedString) {
                 let vec_name = Type::Vec(Box::new(Type::OwnedString)).mangle_c_ident();
                 self.line(&format!("static {} krypt_env_args(void) {{", vec_name));
-                self.line(&format!("    {} args = krypt_new_{}();", vec_name, vec_name));
+                self.line(&format!(
+                    "    {} args = krypt_new_{}();",
+                    vec_name, vec_name
+                ));
                 self.line("    for (int i = 0; i < krypt_argc; i++) {");
                 self.line(&format!(
                     "        krypt_push_{}(&args, krypt_string_from(krypt_argv[i]));",
@@ -257,8 +339,10 @@ impl<'a> Codegen<'a> {
                 self.line("");
             }
         }
+        if self.checked.uses_ml {
+            self.emit_ml_stdlib_helpers();
+        }
     }
-
 
     pub(super) fn emit_extern_decls(&mut self) {
         let std_libc = [
@@ -298,5 +382,4 @@ impl<'a> Codegen<'a> {
         }
         self.line("");
     }
-
 }

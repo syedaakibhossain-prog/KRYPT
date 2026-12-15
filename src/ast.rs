@@ -140,8 +140,14 @@ pub struct TypeExpr {
 #[derive(Debug, Clone, PartialEq)]
 pub enum TypeExprKind {
     Named(String, Vec<TypeExpr>),
-    Ref { is_mut: bool, inner: Box<TypeExpr> },
-    Ptr { is_mut: bool, inner: Box<TypeExpr> },
+    Ref {
+        is_mut: bool,
+        inner: Box<TypeExpr>,
+    },
+    Ptr {
+        is_mut: bool,
+        inner: Box<TypeExpr>,
+    },
     Slice(Box<TypeExpr>),
     DynTrait(String),
     Fn {
@@ -199,6 +205,9 @@ pub enum StmtKind {
         arms: Vec<MatchArm>,
     },
     Unsafe {
+        body: Vec<Stmt>,
+    },
+    Parallel {
         body: Vec<Stmt>,
     },
     Break,
@@ -270,6 +279,7 @@ pub enum ExprKind {
         expr: Box<Expr>,
     },
     Deref(Box<Expr>),
+    Spawn(Box<Expr>),
     Try(Box<Expr>),
     Index {
         target: Box<Expr>,

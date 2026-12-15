@@ -179,6 +179,40 @@ fn normalize_code_spacing(code: &str) -> String {
             skip_spaces(&chars, &mut i);
             continue;
         }
+        if matches!(ch, '+' | '/' | '%' | '<' | '>') {
+            ensure_space_before(&mut out);
+            out.push(ch);
+            out.push(' ');
+            i += 1;
+            skip_spaces(&chars, &mut i);
+            continue;
+        }
+        if ch == '-' {
+            if is_unary_context(&out) {
+                out.push('-');
+                i += 1;
+                skip_spaces(&chars, &mut i);
+            } else {
+                ensure_space_before(&mut out);
+                out.push_str("- ");
+                i += 1;
+                skip_spaces(&chars, &mut i);
+            }
+            continue;
+        }
+        if ch == '*' {
+            if is_unary_context(&out) {
+                out.push('*');
+                i += 1;
+                skip_spaces(&chars, &mut i);
+            } else {
+                ensure_space_before(&mut out);
+                out.push_str("* ");
+                i += 1;
+                skip_spaces(&chars, &mut i);
+            }
+            continue;
+        }
         if ch == ',' {
             trim_trailing_space(&mut out);
             out.push(',');
@@ -239,6 +273,27 @@ fn skip_spaces(chars: &[char], i: &mut usize) {
     while *i < chars.len() && chars[*i].is_whitespace() {
         *i += 1;
     }
+}
+
+fn is_unary_context(out: &str) -> bool {
+    let trimmed = out.trim_end();
+    let Some(last) = trimmed.chars().next_back() else {
+        return true;
+    };
+    if matches!(
+        last,
+        '=' | '(' | '[' | ',' | ':' | '+' | '-' | '*' | '/' | '%' | '<' | '>' | '&' | '|' | '!'
+    ) {
+        return true;
+    }
+    let word = trimmed
+        .rsplit(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .next()
+        .unwrap_or("");
+    matches!(
+        word,
+        "return" | "in" | "and" | "or" | "not" | "if" | "elif" | "while" | "match" | "case" | "as"
+    )
 }
 
 fn keep_space_before_open_delim(out: &str) -> bool {

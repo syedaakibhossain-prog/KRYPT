@@ -8,6 +8,7 @@ mod borrow;
 mod calls;
 mod collect;
 mod expr;
+mod ml;
 mod stmt;
 mod types;
 
@@ -15,10 +16,21 @@ mod types;
 pub enum CallTarget {
     Direct(String),
     FnValue,
-    Method { c_name: String, receiver: ReceiverKind },
-    DynMethod { trait_name: String, method: String },
-    AssocFn { c_name: String },
-    EnumVariant { enum_name: String, variant_name: String },
+    Method {
+        c_name: String,
+        receiver: ReceiverKind,
+    },
+    DynMethod {
+        trait_name: String,
+        method: String,
+    },
+    AssocFn {
+        c_name: String,
+    },
+    EnumVariant {
+        enum_name: String,
+        variant_name: String,
+    },
     Builtin(String),
 }
 
@@ -28,6 +40,30 @@ pub struct DynTraitMethod {
     pub receiver_mut: bool,
     pub params: Vec<Type>,
     pub return_type: Type,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SpawnCaptureKind {
+    Copy,
+    Move,
+    SharedRef,
+    MutRef,
+}
+
+#[derive(Debug, Clone)]
+pub struct SpawnCapture {
+    pub name: String,
+    pub ty: Type,
+    pub kind: SpawnCaptureKind,
+}
+
+#[derive(Debug, Clone)]
+pub struct SpawnDef {
+    pub c_name: String,
+    pub expr: Expr,
+    pub result_ty: Type,
+    pub captures: Vec<SpawnCapture>,
+    pub info: FnTypeInfo,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -40,6 +76,7 @@ pub struct FnTypeInfo {
     pub closure_ids: HashMap<(usize, usize), String>,
     pub fn_value_refs: HashMap<(usize, usize), String>,
     pub dyn_coercions: HashMap<(usize, usize), (String, String)>,
+    pub spawn_ids: HashMap<(usize, usize), String>,
 }
 
 #[derive(Debug, Clone)]
@@ -69,9 +106,16 @@ pub struct CheckedModule {
     pub slice_types: BTreeSet<Type>,
     pub box_types: BTreeSet<Type>,
     pub hashmap_types: BTreeSet<(Type, Type)>,
+    pub join_handle_types: BTreeSet<Type>,
+    pub channel_types: BTreeSet<Type>,
+    pub mutex_types: BTreeSet<Type>,
+    pub spawns: Vec<SpawnDef>,
     pub fn_types: BTreeSet<Type>,
     pub dyn_traits: BTreeMap<String, Vec<DynTraitMethod>>,
     pub dyn_vtable_impls: BTreeMap<(String, String), Type>,
+    pub needs_math: bool,
+    pub needs_threads: bool,
+    pub uses_ml: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -146,6 +190,10 @@ pub fn check_with_modules(
         slice_types: BTreeSet::new(),
         box_types: BTreeSet::new(),
         hashmap_types: BTreeSet::new(),
+        join_handle_types: BTreeSet::new(),
+        channel_types: BTreeSet::new(),
+        mutex_types: BTreeSet::new(),
+        spawns: Vec::new(),
         fn_types: BTreeSet::new(),
         expr_types: HashMap::new(),
         let_types: HashMap::new(),
@@ -155,15 +203,22 @@ pub fn check_with_modules(
         closure_ids: HashMap::new(),
         fn_value_refs: HashMap::new(),
         dyn_coercions: HashMap::new(),
+        spawn_ids: HashMap::new(),
         dyn_traits: BTreeMap::new(),
         dyn_vtable_impls: BTreeMap::new(),
         scopes: Vec::new(),
         closure_captures: Vec::new(),
+        parallel_scopes: Vec::new(),
+        parallel_borrows: Vec::new(),
+        spawn_captures: Vec::new(),
         current_return: Type::Unit,
         current_self_ty: None,
         current_type_subst: BTreeMap::new(),
         loop_depth: 0,
         unsafe_depth: 0,
+        needs_math: false,
+        needs_threads: false,
+        uses_ml: false,
     };
 
     checker.collect_definitions(module)?;
@@ -185,9 +240,16 @@ pub fn check_with_modules(
         slice_types: checker.slice_types,
         box_types: checker.box_types,
         hashmap_types: checker.hashmap_types,
+        join_handle_types: checker.join_handle_types,
+        channel_types: checker.channel_types,
+        mutex_types: checker.mutex_types,
+        spawns: checker.spawns,
         fn_types: checker.fn_types,
         dyn_traits: checker.dyn_traits,
         dyn_vtable_impls: checker.dyn_vtable_impls,
+        needs_math: checker.needs_math,
+        needs_threads: checker.needs_threads,
+        uses_ml: checker.uses_ml,
     })
 }
 
@@ -218,6 +280,10 @@ struct Checker {
     slice_types: BTreeSet<Type>,
     box_types: BTreeSet<Type>,
     hashmap_types: BTreeSet<(Type, Type)>,
+    join_handle_types: BTreeSet<Type>,
+    channel_types: BTreeSet<Type>,
+    mutex_types: BTreeSet<Type>,
+    spawns: Vec<SpawnDef>,
     fn_types: BTreeSet<Type>,
     expr_types: HashMap<(usize, usize), Type>,
     let_types: HashMap<(usize, usize), Type>,
@@ -227,15 +293,22 @@ struct Checker {
     closure_ids: HashMap<(usize, usize), String>,
     fn_value_refs: HashMap<(usize, usize), String>,
     dyn_coercions: HashMap<(usize, usize), (String, String)>,
+    spawn_ids: HashMap<(usize, usize), String>,
     dyn_traits: BTreeMap<String, Vec<DynTraitMethod>>,
     dyn_vtable_impls: BTreeMap<(String, String), Type>,
     scopes: Vec<HashMap<String, VarInfo>>,
     closure_captures: Vec<(usize, BTreeMap<String, Type>)>,
+    parallel_scopes: Vec<usize>,
+    parallel_borrows: Vec<Vec<(String, bool)>>,
+    spawn_captures: Vec<(usize, usize, BTreeMap<String, SpawnCapture>)>,
     current_return: Type,
     current_self_ty: Option<Type>,
     current_type_subst: BTreeMap<String, Type>,
     loop_depth: usize,
     unsafe_depth: usize,
+    needs_math: bool,
+    needs_threads: bool,
+    uses_ml: bool,
 }
 
 impl Checker {
@@ -294,7 +367,6 @@ impl Checker {
             }
         }
     }
-
 }
 
 fn peel_ref(ty: &Type) -> &Type {
@@ -353,7 +425,9 @@ fn unify_type_expr(te: &TypeExpr, concrete: &Type, map: &mut BTreeMap<String, Ty
                 map.entry(name.clone()).or_insert_with(|| concrete.clone());
             }
         }
-        (TypeExprKind::Named(name, args), Type::Option(inner)) if name == "Option" && args.len() == 1 => {
+        (TypeExprKind::Named(name, args), Type::Option(inner))
+            if name == "Option" && args.len() == 1 =>
+        {
             unify_type_expr(&args[0], inner, map);
         }
         (TypeExprKind::Named(name, args), Type::Vec(inner)) if name == "Vec" && args.len() == 1 => {
@@ -362,11 +436,15 @@ fn unify_type_expr(te: &TypeExpr, concrete: &Type, map: &mut BTreeMap<String, Ty
         (TypeExprKind::Named(name, args), Type::Box(inner)) if name == "Box" && args.len() == 1 => {
             unify_type_expr(&args[0], inner, map);
         }
-        (TypeExprKind::Named(name, args), Type::HashMap(k, v)) if name == "HashMap" && args.len() == 2 => {
+        (TypeExprKind::Named(name, args), Type::HashMap(k, v))
+            if name == "HashMap" && args.len() == 2 =>
+        {
             unify_type_expr(&args[0], k, map);
             unify_type_expr(&args[1], v, map);
         }
-        (TypeExprKind::Named(name, args), Type::Result(ok, err)) if name == "Result" && args.len() == 2 => {
+        (TypeExprKind::Named(name, args), Type::Result(ok, err))
+            if name == "Result" && args.len() == 2 =>
+        {
             unify_type_expr(&args[0], ok, map);
             unify_type_expr(&args[1], err, map);
         }
@@ -380,7 +458,10 @@ fn unify_type_expr(te: &TypeExpr, concrete: &Type, map: &mut BTreeMap<String, Ty
             unify_type_expr(te_in, c_in, map);
         }
         (
-            TypeExprKind::Fn { params: tp, ret: tr },
+            TypeExprKind::Fn {
+                params: tp,
+                ret: tr,
+            },
             Type::Fn {
                 params: cp,
                 ret: cr,
@@ -396,7 +477,8 @@ fn unify_type_expr(te: &TypeExpr, concrete: &Type, map: &mut BTreeMap<String, Ty
 }
 
 fn is_builtin_impl_type(name: &str) -> bool {
-    builtin_impl_type(name).is_some()
+    matches!(name, "Channel" | "Mutex" | "Tensor" | "Tape" | "Var")
+        || builtin_impl_type(name).is_some()
 }
 
 fn builtin_impl_type(name: &str) -> Option<Type> {

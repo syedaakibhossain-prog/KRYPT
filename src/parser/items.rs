@@ -152,7 +152,9 @@ impl<'a> Parser<'a> {
             });
         }
 
-        let end = self.expect(&TokenKind::Dedent, "dedent after struct body")?.span;
+        let end = self
+            .expect(&TokenKind::Dedent, "dedent after struct body")?
+            .span;
         Ok(StructDef {
             name,
             generics,
@@ -204,7 +206,9 @@ impl<'a> Parser<'a> {
             });
         }
 
-        let end = self.expect(&TokenKind::Dedent, "dedent after enum body")?.span;
+        let end = self
+            .expect(&TokenKind::Dedent, "dedent after enum body")?
+            .span;
         Ok(EnumDef {
             name,
             generics,
@@ -247,7 +251,9 @@ impl<'a> Parser<'a> {
             });
         }
 
-        let end = self.expect(&TokenKind::Dedent, "dedent after trait body")?.span;
+        let end = self
+            .expect(&TokenKind::Dedent, "dedent after trait body")?
+            .span;
         Ok(TraitDef {
             name,
             methods,
@@ -265,25 +271,25 @@ impl<'a> Parser<'a> {
             Vec::new()
         };
 
-        let (trait_name, target_name, target_args) = if matches!(self.current().kind, TokenKind::For)
-        {
-            if !first_args.is_empty() {
-                return Err(Diagnostic::error(
-                    "traits do not take generic arguments in v0.2",
-                    self.current().span,
-                ));
-            }
-            self.advance();
-            let (tname, _) = self.expect_ident("implementing type name")?;
-            let targs = if matches!(self.current().kind, TokenKind::LBracket) {
-                self.parse_type_arg_list()?
+        let (trait_name, target_name, target_args) =
+            if matches!(self.current().kind, TokenKind::For) {
+                if !first_args.is_empty() {
+                    return Err(Diagnostic::error(
+                        "traits do not take generic arguments in v0.2",
+                        self.current().span,
+                    ));
+                }
+                self.advance();
+                let (tname, _) = self.expect_ident("implementing type name")?;
+                let targs = if matches!(self.current().kind, TokenKind::LBracket) {
+                    self.parse_type_arg_list()?
+                } else {
+                    Vec::new()
+                };
+                (Some(first_name), tname, targs)
             } else {
-                Vec::new()
+                (None, first_name, first_args)
             };
-            (Some(first_name), tname, targs)
-        } else {
-            (None, first_name, first_args)
-        };
 
         self.expect(&TokenKind::Colon, "':'")?;
         self.expect(&TokenKind::Newline, "newline after impl header")?;
@@ -304,7 +310,9 @@ impl<'a> Parser<'a> {
             methods.push(self.parse_fn(is_unsafe, true)?);
         }
 
-        let end = self.expect(&TokenKind::Dedent, "dedent after impl body")?.span;
+        let end = self
+            .expect(&TokenKind::Dedent, "dedent after impl body")?
+            .span;
         Ok(ImplDef {
             generics,
             trait_name,
@@ -331,7 +339,10 @@ impl<'a> Parser<'a> {
         };
         if abi != "C" {
             return Err(Diagnostic::error(
-                format!("unsupported extern ABI \"{}\"; only \"C\" is supported", abi),
+                format!(
+                    "unsupported extern ABI \"{}\"; only \"C\" is supported",
+                    abi
+                ),
                 self.current().span,
             ));
         }
@@ -364,7 +375,9 @@ impl<'a> Parser<'a> {
             });
         }
 
-        let end = self.expect(&TokenKind::Dedent, "dedent after extern block")?.span;
+        let end = self
+            .expect(&TokenKind::Dedent, "dedent after extern block")?
+            .span;
         Ok(ExternBlock {
             abi,
             decls,
@@ -372,7 +385,11 @@ impl<'a> Parser<'a> {
         })
     }
 
-    pub(super) fn parse_fn(&mut self, is_unsafe: bool, allow_self: bool) -> Result<FnDef, Diagnostic> {
+    pub(super) fn parse_fn(
+        &mut self,
+        is_unsafe: bool,
+        allow_self: bool,
+    ) -> Result<FnDef, Diagnostic> {
         let start = self.expect(&TokenKind::Def, "'def'")?.span;
         let (name, _) = self.expect_ident("function name")?;
         let generics = self.parse_generic_params()?;
@@ -535,7 +552,9 @@ impl<'a> Parser<'a> {
         match tok.kind {
             TokenKind::LParen => {
                 self.advance();
-                let end = self.expect(&TokenKind::RParen, "')' for unit type '()'")?.span;
+                let end = self
+                    .expect(&TokenKind::RParen, "')' for unit type '()'")?
+                    .span;
                 Ok(TypeExpr {
                     kind: TypeExprKind::Unit,
                     span: tok.span.merge(end),
@@ -655,5 +674,4 @@ impl<'a> Parser<'a> {
             )),
         }
     }
-
 }

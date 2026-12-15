@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 
 use crate::span::{Diagnostic, Span};
 
-use crate::types::Type;
 use super::*;
+use crate::types::Type;
 
 impl Checker {
     pub(super) fn check_call(
@@ -188,7 +188,12 @@ impl Checker {
                 );
                 return Ok(Type::Enum(ename));
             } else if let Some(edef) = self.generic_enums.get(&ename).cloned() {
-                let variant_def = edef.variants.iter().find(|v| v.name == name).unwrap().clone();
+                let variant_def = edef
+                    .variants
+                    .iter()
+                    .find(|v| v.name == name)
+                    .unwrap()
+                    .clone();
                 if args.len() != variant_def.fields.len() {
                     return Err(Diagnostic::error(
                         format!(
@@ -273,7 +278,10 @@ impl Checker {
             }
             if gfn.is_unsafe && self.unsafe_depth == 0 {
                 return Err(Diagnostic::error(
-                    format!("call to unsafe function '{}' requires an 'unsafe:' block", name),
+                    format!(
+                        "call to unsafe function '{}' requires an 'unsafe:' block",
+                        name
+                    ),
                     span,
                 ));
             }
@@ -353,7 +361,11 @@ impl Checker {
             return Err(Diagnostic::error(
                 format!(
                     "call to {} '{}' requires an 'unsafe:' block",
-                    if sig.is_extern { "extern function" } else { "unsafe function" },
+                    if sig.is_extern {
+                        "extern function"
+                    } else {
+                        "unsafe function"
+                    },
                     name
                 ),
                 span,
@@ -462,7 +474,10 @@ impl Checker {
             }
             ExprKind::TypeApp { name, type_args } if name == "Vec" && method == "new" => {
                 if !args.is_empty() || type_args.len() != 1 {
-                    return Err(Diagnostic::error("Vec[T].new() expects 0 arguments and 1 type arg", span));
+                    return Err(Diagnostic::error(
+                        "Vec[T].new() expects 0 arguments and 1 type arg",
+                        span,
+                    ));
                 }
                 let elem = self.resolve_type(&type_args[0])?;
                 let vty = Type::Vec(Box::new(elem));
@@ -489,6 +504,21 @@ impl Checker {
                     CallTarget::Builtin("Box.new".to_string()),
                 );
                 return Ok(bty);
+            }
+            ExprKind::Var(name) if name == "Tensor" => {
+                return self.check_tensor_static_call(method, args, span);
+            }
+            ExprKind::Var(name) if name == "Tape" && method == "new" => {
+                if !args.is_empty() {
+                    return Err(Diagnostic::error("Tape.new() expects 0 arguments", span));
+                }
+                self.needs_math = true;
+                self.uses_ml = true;
+                self.call_targets.insert(
+                    (span.start, span.end),
+                    CallTarget::Builtin("Tape.new".to_string()),
+                );
+                return Ok(Type::Tape);
             }
             ExprKind::Var(name) if name == "HashMap" && method == "new" => {
                 if !args.is_empty() {
@@ -537,9 +567,120 @@ impl Checker {
                 );
                 return Ok(hty);
             }
+            ExprKind::Var(name) if name == "Channel" && method == "new" => {
+                if !args.is_empty() {
+                    return Err(Diagnostic::error("Channel.new() expects 0 arguments", span));
+                }
+                let inner = match expected {
+                    Some(Type::Channel(t)) => (**t).clone(),
+                    _ => {
+                        return Err(Diagnostic::error(
+                            "cannot infer element type for Channel.new(); use 'let ch: Channel[T] = Channel.new()' or 'Channel[T].new()'",
+                            span,
+                        ));
+                    }
+                };
+                if !self.is_send(&inner) || Self::contains_borrowed_refs(&inner) {
+                    return Err(Diagnostic::error(
+                        format!(
+                            "Channel element type '{}' must be Send and contain no borrowed references",
+                            inner
+                        ),
+                        span,
+                    ));
+                }
+                let cty = Type::Channel(Box::new(inner));
+                self.register_generic_type(&cty);
+                self.call_targets.insert(
+                    (span.start, span.end),
+                    CallTarget::Builtin("Channel.new".to_string()),
+                );
+                return Ok(cty);
+            }
+            ExprKind::TypeApp { name, type_args } if name == "Channel" && method == "new" => {
+                if !args.is_empty() || type_args.len() != 1 {
+                    return Err(Diagnostic::error(
+                        "Channel[T].new() expects 0 arguments and 1 type arg",
+                        span,
+                    ));
+                }
+                let inner = self.resolve_type(&type_args[0])?;
+                if !self.is_send(&inner) || Self::contains_borrowed_refs(&inner) {
+                    return Err(Diagnostic::error(
+                        format!(
+                            "Channel element type '{}' must be Send and contain no borrowed references",
+                            inner
+                        ),
+                        type_args[0].span,
+                    ));
+                }
+                let cty = Type::Channel(Box::new(inner));
+                self.register_generic_type(&cty);
+                self.call_targets.insert(
+                    (span.start, span.end),
+                    CallTarget::Builtin("Channel.new".to_string()),
+                );
+                return Ok(cty);
+            }
+            ExprKind::Var(name) if name == "Mutex" && method == "new" => {
+                if args.len() != 1 {
+                    return Err(Diagnostic::error("Mutex.new(val) expects 1 argument", span));
+                }
+                let inner_exp = match expected {
+                    Some(Type::Mutex(t)) => Some(t.as_ref()),
+                    _ => None,
+                };
+                let inner = self.check_expr(&args[0], inner_exp)?;
+                if !self.is_send(&inner) || Self::contains_borrowed_refs(&inner) {
+                    return Err(Diagnostic::error(
+                        format!(
+                            "Mutex inner type '{}' must be Send and contain no borrowed references",
+                            inner
+                        ),
+                        args[0].span,
+                    ));
+                }
+                let mty = Type::Mutex(Box::new(inner));
+                self.register_generic_type(&mty);
+                self.call_targets.insert(
+                    (span.start, span.end),
+                    CallTarget::Builtin("Mutex.new".to_string()),
+                );
+                return Ok(mty);
+            }
+            ExprKind::TypeApp { name, type_args } if name == "Mutex" && method == "new" => {
+                if args.len() != 1 || type_args.len() != 1 {
+                    return Err(Diagnostic::error(
+                        "Mutex[T].new(val) expects 1 argument and 1 type arg",
+                        span,
+                    ));
+                }
+                let inner = self.resolve_type(&type_args[0])?;
+                if !self.is_send(&inner) || Self::contains_borrowed_refs(&inner) {
+                    return Err(Diagnostic::error(
+                        format!(
+                            "Mutex inner type '{}' must be Send and contain no borrowed references",
+                            inner
+                        ),
+                        type_args[0].span,
+                    ));
+                }
+                let val_ty = self.check_expr(&args[0], Some(&inner))?;
+                self.expect_or_coerce(&inner, &val_ty, args[0].span)?;
+                let mty = Type::Mutex(Box::new(inner));
+                self.register_generic_type(&mty);
+                self.call_targets.insert(
+                    (span.start, span.end),
+                    CallTarget::Builtin("Mutex.new".to_string()),
+                );
+                return Ok(mty);
+            }
             ExprKind::TypeApp { name, type_args } if name == "Box" && method == "new" => {
                 if args.len() != 1 || type_args.len() != 1 {
-                    return Err(Diagnostic::error("Box[T].new(val) expects 1 argument and 1 type arg", span));
+                    return Err(Diagnostic::error(
+                        "Box[T].new(val) expects 1 argument and 1 type arg",
+                        span,
+                    ));
                 }
                 let inner = self.resolve_type(&type_args[0])?;
                 let val_ty = self.check_expr(&args[0], Some(&inner))?;
@@ -551,6 +692,21 @@ impl Checker {
                     CallTarget::Builtin("Box.new".to_string()),
                 );
                 return Ok(bty);
+            }
+            ExprKind::Var(name) if name == "Tensor" => {
+                return self.check_tensor_static_call(method, args, span);
+            }
+            ExprKind::Var(name) if name == "Tape" && method == "new" => {
+                if !args.is_empty() {
+                    return Err(Diagnostic::error("Tape.new() expects 0 arguments", span));
+                }
+                self.needs_math = true;
+                self.uses_ml = true;
+                self.call_targets.insert(
+                    (span.start, span.end),
+                    CallTarget::Builtin("Tape.new".to_string()),
+                );
+                return Ok(Type::Tape);
             }
             ExprKind::Var(name) if self.enums.contains_key(name) => {
                 let einfo = self.enums.get(name).unwrap().clone();
@@ -597,7 +753,12 @@ impl Checker {
                         .map_or(false, |e| e.variants.iter().any(|v| v.name == method)) =>
             {
                 let edef = self.generic_enums.get(name).unwrap().clone();
-                let variant_def = edef.variants.iter().find(|v| v.name == method).unwrap().clone();
+                let variant_def = edef
+                    .variants
+                    .iter()
+                    .find(|v| v.name == method)
+                    .unwrap()
+                    .clone();
                 if args.len() != variant_def.fields.len() {
                     return Err(Diagnostic::error(
                         format!(
@@ -624,7 +785,9 @@ impl Checker {
                                 .map(|v| v.fields.clone())
                         });
                         if let Some(fields) = matched_fields {
-                            for ((ft, at), arg) in fields.iter().zip(arg_types.iter()).zip(args.iter()) {
+                            for ((ft, at), arg) in
+                                fields.iter().zip(arg_types.iter()).zip(args.iter())
+                            {
                                 self.expect_or_coerce(ft, at, arg.span)?;
                             }
                             self.call_targets.insert(
@@ -698,7 +861,10 @@ impl Checker {
 
         // Built-in methods on str, String, Vec, Slice, Box, RawPtr
         match (&base_ty, method) {
-            (Type::Str | Type::OwnedString | Type::Vec(_) | Type::Slice(_) | Type::HashMap(_, _), "len") => {
+            (
+                Type::Str | Type::OwnedString | Type::Vec(_) | Type::Slice(_) | Type::HashMap(_, _),
+                "len",
+            ) => {
                 if !args.is_empty() {
                     return Err(Diagnostic::error(".len() takes 0 arguments", span));
                 }
@@ -757,7 +923,10 @@ impl Checker {
             }
             (Type::HashMap(k, v), "insert") => {
                 if args.len() != 2 {
-                    return Err(Diagnostic::error(".insert(key, val) takes 2 arguments", span));
+                    return Err(Diagnostic::error(
+                        ".insert(key, val) takes 2 arguments",
+                        span,
+                    ));
                 }
                 self.ensure_mut_receiver(receiver, "HashMap", span)?;
                 let kty = self.check_expr(&args[0], Some(k))?;
@@ -791,7 +960,10 @@ impl Checker {
             }
             (Type::HashMap(k, _), "contains_key") => {
                 if args.len() != 1 {
-                    return Err(Diagnostic::error(".contains_key(key) takes 1 argument", span));
+                    return Err(Diagnostic::error(
+                        ".contains_key(key) takes 1 argument",
+                        span,
+                    ));
                 }
                 self.check_hashmap_lookup_key(k, &args[0])?;
                 self.call_targets.insert(
@@ -850,6 +1022,21 @@ impl Checker {
             (Type::Vec(elem), "push") => {
                 if args.len() != 1 {
                     return Err(Diagnostic::error(".push(val) takes 1 argument", span));
+                }
+                if let (Some(&par_depth), Some(root_name)) =
+                    (self.parallel_scopes.last(), Self::expr_root_var(receiver))
+                {
+                    if let Some((_, d)) = self.lookup_var_with_depth(root_name) {
+                        if Self::contains_join_handle(elem) && d <= par_depth {
+                            return Err(Diagnostic::error(
+                                format!(
+                                    "cannot push 'JoinHandle' into Vec '{}' declared outside 'parallel:'",
+                                    root_name
+                                ),
+                                span,
+                            ));
+                        }
+                    }
                 }
                 self.ensure_mut_receiver(receiver, "Vec", span)?;
                 let aty = self.check_expr(&args[0], Some(elem))?;
@@ -951,7 +1138,8 @@ impl Checker {
                         span,
                     ));
                 }
-                let fn_ty = self.check_fn_arg_with_params(&args[0], &[(*elem).as_ref().clone()], None)?;
+                let fn_ty =
+                    self.check_fn_arg_with_params(&args[0], &[(*elem).as_ref().clone()], None)?;
                 let ret_ty = match fn_ty {
                     Type::Fn { ret, .. } => *ret,
                     _ => unreachable!(),
@@ -974,7 +1162,11 @@ impl Checker {
                         span,
                     ));
                 }
-                self.check_fn_arg_with_params(&args[0], &[(*elem).as_ref().clone()], Some(&Type::Bool))?;
+                self.check_fn_arg_with_params(
+                    &args[0],
+                    &[(*elem).as_ref().clone()],
+                    Some(&Type::Bool),
+                )?;
                 let out_vec = Type::Vec(elem.clone());
                 self.register_generic_type(&out_vec);
                 self.call_targets.insert(
@@ -996,7 +1188,11 @@ impl Checker {
                         span,
                     ));
                 }
-                self.check_fn_arg_with_params(&args[0], &[(*elem).as_ref().clone()], Some(&Type::Bool))?;
+                self.check_fn_arg_with_params(
+                    &args[0],
+                    &[(*elem).as_ref().clone()],
+                    Some(&Type::Bool),
+                )?;
                 self.call_targets.insert(
                     (span.start, span.end),
                     CallTarget::Builtin(format!("col.{}", method)),
@@ -1013,7 +1209,11 @@ impl Checker {
                         span,
                     ));
                 }
-                self.check_fn_arg_with_params(&args[0], &[(*elem).as_ref().clone()], Some(&Type::Unit))?;
+                self.check_fn_arg_with_params(
+                    &args[0],
+                    &[(*elem).as_ref().clone()],
+                    Some(&Type::Unit),
+                )?;
                 self.call_targets.insert(
                     (span.start, span.end),
                     CallTarget::Builtin("col.for_each".to_string()),
@@ -1045,6 +1245,195 @@ impl Checker {
                 );
                 return Ok((**inner).clone());
             }
+            (Type::Option(_), "is_some" | "is_none") => {
+                if !args.is_empty() {
+                    return Err(Diagnostic::error(
+                        format!(".{}() takes 0 arguments", method),
+                        span,
+                    ));
+                }
+                self.call_targets.insert(
+                    (span.start, span.end),
+                    CallTarget::Builtin(format!("Option.{}", method)),
+                );
+                return Ok(Type::Bool);
+            }
+            (Type::Option(inner), "unwrap_or") => {
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(
+                        ".unwrap_or(default) takes 1 argument",
+                        span,
+                    ));
+                }
+                if !inner.is_copy() {
+                    return Err(Diagnostic::error(
+                        format!("cannot .unwrap_or() non-Copy Option type '{}'", inner),
+                        span,
+                    ));
+                }
+                let dty = self.check_expr(&args[0], Some(inner))?;
+                self.expect_or_coerce(inner, &dty, args[0].span)?;
+                self.call_targets.insert(
+                    (span.start, span.end),
+                    CallTarget::Builtin("Option.unwrap_or".to_string()),
+                );
+                return Ok((**inner).clone());
+            }
+            (Type::Result(_, _), "is_ok" | "is_err") => {
+                if !args.is_empty() {
+                    return Err(Diagnostic::error(
+                        format!(".{}() takes 0 arguments", method),
+                        span,
+                    ));
+                }
+                self.call_targets.insert(
+                    (span.start, span.end),
+                    CallTarget::Builtin(format!("Result.{}", method)),
+                );
+                return Ok(Type::Bool);
+            }
+            (Type::Result(ok, _), "unwrap_or") => {
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(
+                        ".unwrap_or(default) takes 1 argument",
+                        span,
+                    ));
+                }
+                if !ok.is_copy() {
+                    return Err(Diagnostic::error(
+                        format!("cannot .unwrap_or() non-Copy Result type '{}'", ok),
+                        span,
+                    ));
+                }
+                let dty = self.check_expr(&args[0], Some(ok))?;
+                self.expect_or_coerce(ok, &dty, args[0].span)?;
+                self.call_targets.insert(
+                    (span.start, span.end),
+                    CallTarget::Builtin("Result.unwrap_or".to_string()),
+                );
+                return Ok((**ok).clone());
+            }
+            (Type::JoinHandle(inner), "join") => {
+                if !args.is_empty() {
+                    return Err(Diagnostic::error(".join() takes 0 arguments", span));
+                }
+                match &receiver.kind {
+                    ExprKind::Var(vname) => {
+                        self.consume_var(vname, receiver.span)?;
+                    }
+                    ExprKind::SelfVal => {
+                        self.consume_var("self", receiver.span)?;
+                    }
+                    ExprKind::Field { .. } | ExprKind::Deref(_) => {
+                        return Err(Diagnostic::error(
+                            "cannot move JoinHandle out of borrowed field or reference via '.join()'",
+                            span,
+                        ));
+                    }
+                    _ => {}
+                }
+                self.call_targets.insert(
+                    (span.start, span.end),
+                    CallTarget::Builtin("JoinHandle.join".to_string()),
+                );
+                return Ok((**inner).clone());
+            }
+            (Type::Channel(inner), "send") => {
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(".send(val) takes 1 argument", span));
+                }
+                let aty = self.check_expr(&args[0], Some(inner))?;
+                self.expect_or_coerce(inner, &aty, args[0].span)?;
+                self.call_targets.insert(
+                    (span.start, span.end),
+                    CallTarget::Builtin("Channel.send".to_string()),
+                );
+                return Ok(Type::Unit);
+            }
+            (Type::Channel(inner), "recv") => {
+                if !args.is_empty() {
+                    return Err(Diagnostic::error(".recv() takes 0 arguments", span));
+                }
+                let opt = Type::Option(inner.clone());
+                self.register_generic_type(&opt);
+                self.call_targets.insert(
+                    (span.start, span.end),
+                    CallTarget::Builtin("Channel.recv".to_string()),
+                );
+                return Ok(opt);
+            }
+            (Type::Channel(_), "close") => {
+                if !args.is_empty() {
+                    return Err(Diagnostic::error(".close() takes 0 arguments", span));
+                }
+                self.call_targets.insert(
+                    (span.start, span.end),
+                    CallTarget::Builtin("Channel.close".to_string()),
+                );
+                return Ok(Type::Unit);
+            }
+            (Type::Mutex(inner), "with") => {
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(".with(fn) takes 1 argument", span));
+                }
+                let param_ty = Type::Ref {
+                    is_mut: true,
+                    inner: inner.clone(),
+                };
+                let fn_ty = self.check_fn_arg_with_params(&args[0], &[param_ty], None)?;
+                let ret_ty = match fn_ty {
+                    Type::Fn { ret, .. } => *ret,
+                    _ => unreachable!(),
+                };
+                if Self::contains_borrowed_refs(&ret_ty) {
+                    return Err(Diagnostic::error(
+                        "Mutex.with(...) cannot return a borrowed reference escaping the lock",
+                        span,
+                    ));
+                }
+                if !self.is_send(&ret_ty) {
+                    return Err(Diagnostic::error(
+                        format!("Mutex.with(...) return type '{}' must be Send", ret_ty),
+                        span,
+                    ));
+                }
+                self.call_targets.insert(
+                    (span.start, span.end),
+                    CallTarget::Builtin("Mutex.with".to_string()),
+                );
+                return Ok(ret_ty);
+            }
+            (Type::Mutex(inner), "get") => {
+                if !args.is_empty() {
+                    return Err(Diagnostic::error(".get() takes 0 arguments", span));
+                }
+                if !inner.is_copy() {
+                    return Err(Diagnostic::error(
+                        format!(
+                            "cannot .get() non-Copy type '{}' from Mutex; use '.with(|v| ...)'",
+                            inner
+                        ),
+                        span,
+                    ));
+                }
+                self.call_targets.insert(
+                    (span.start, span.end),
+                    CallTarget::Builtin("Mutex.get".to_string()),
+                );
+                return Ok((**inner).clone());
+            }
+            (Type::Mutex(inner), "set") => {
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(".set(val) takes 1 argument", span));
+                }
+                let aty = self.check_expr(&args[0], Some(inner))?;
+                self.expect_or_coerce(inner, &aty, args[0].span)?;
+                self.call_targets.insert(
+                    (span.start, span.end),
+                    CallTarget::Builtin("Mutex.set".to_string()),
+                );
+                return Ok(Type::Unit);
+            }
             (Type::RawPtr { .. }, "is_null") => {
                 if !args.is_empty() {
                     return Err(Diagnostic::error(".is_null() takes 0 arguments", span));
@@ -1074,6 +1463,16 @@ impl Checker {
                     CallTarget::Builtin("ptr.offset".to_string()),
                 );
                 return Ok(base_ty);
+            }
+            (Type::Tensor, _) => {
+                if let Some(res) = self.check_tensor_method_call(receiver, method, args, span)? {
+                    return Ok(res);
+                }
+            }
+            (Type::Tape, _) => {
+                if let Some(res) = self.check_tape_method_call(receiver, method, args, span)? {
+                    return Ok(res);
+                }
             }
             _ => {}
         }
@@ -1168,7 +1567,10 @@ impl Checker {
             }
             if tpl.fn_def.is_unsafe && self.unsafe_depth == 0 {
                 return Err(Diagnostic::error(
-                    format!("call to unsafe function '{}.{}' requires 'unsafe:'", type_name, method),
+                    format!(
+                        "call to unsafe function '{}.{}' requires 'unsafe:'",
+                        type_name, method
+                    ),
                     span,
                 ));
             }
@@ -1189,7 +1591,12 @@ impl Checker {
                 .ok_or_else(|| Diagnostic::error("cannot infer generic type arguments", span))?;
             let type_key = base_type_name(&self_ty);
             let c_name = method_c_name(&type_key, method);
-            let sig = self.check_fn(&tpl.fn_def, Some(self_ty), template_subst.clone(), c_name.clone())?;
+            let sig = self.check_fn(
+                &tpl.fn_def,
+                Some(self_ty),
+                template_subst.clone(),
+                c_name.clone(),
+            )?;
             for (arg, (_, pty)) in args.iter().zip(sig.params.iter()) {
                 let aty = self.check_expr(arg, Some(pty))?;
                 self.expect_or_coerce(pty, &aty, arg.span)?;
@@ -1200,7 +1607,10 @@ impl Checker {
         }
 
         Err(Diagnostic::error(
-            format!("type '{}' has no associated function '{}'", type_name, method),
+            format!(
+                "type '{}' has no associated function '{}'",
+                type_name, method
+            ),
             span,
         ))
     }
@@ -1236,7 +1646,10 @@ impl Checker {
         let recv_kind = tpl.fn_def.receiver.unwrap();
         if tpl.fn_def.is_unsafe && self.unsafe_depth == 0 {
             return Err(Diagnostic::error(
-                format!("call to unsafe method '{}' requires an 'unsafe:' block", method),
+                format!(
+                    "call to unsafe method '{}' requires an 'unsafe:' block",
+                    method
+                ),
                 span,
             ));
         }
@@ -1245,26 +1658,24 @@ impl Checker {
             ReceiverKind::Ref { is_mut: true } => {
                 self.ensure_mut_receiver(receiver, &type_key, span)?;
             }
-            ReceiverKind::Value { .. } => {
-                match &receiver.kind {
-                    ExprKind::Var(vname) => {
-                        self.consume_var(vname, receiver.span)?;
-                    }
-                    ExprKind::SelfVal => {
-                        self.consume_var("self", receiver.span)?;
-                    }
-                    ExprKind::Field { .. } | ExprKind::Deref(_) if !base_ty.is_copy() => {
-                        return Err(Diagnostic::error(
+            ReceiverKind::Value { .. } => match &receiver.kind {
+                ExprKind::Var(vname) => {
+                    self.consume_var(vname, receiver.span)?;
+                }
+                ExprKind::SelfVal => {
+                    self.consume_var("self", receiver.span)?;
+                }
+                ExprKind::Field { .. } | ExprKind::Deref(_) if !base_ty.is_copy() => {
+                    return Err(Diagnostic::error(
                             format!(
                                 "cannot move non-Copy value of type '{}' out of borrowed field or reference to call '{}'",
                                 base_ty, method
                             ),
                             span,
                         ));
-                    }
-                    _ => {}
                 }
-            }
+                _ => {}
+            },
             ReceiverKind::Ref { is_mut: false } => {}
         }
 
@@ -1317,7 +1728,6 @@ impl Checker {
         );
         Ok(sig.return_type)
     }
-
 
     pub(super) fn check_format_print_args(
         &mut self,
@@ -1374,7 +1784,11 @@ impl Checker {
         }
     }
 
-    pub(super) fn check_hashmap_lookup_key(&mut self, key_ty: &Type, arg: &Expr) -> Result<(), Diagnostic> {
+    pub(super) fn check_hashmap_lookup_key(
+        &mut self,
+        key_ty: &Type,
+        arg: &Expr,
+    ) -> Result<(), Diagnostic> {
         if *key_ty == Type::OwnedString {
             return self.check_str_like_arg(arg);
         }
@@ -1394,7 +1808,7 @@ impl Checker {
         args: &[Expr],
         span: Span,
     ) -> Result<Type, Diagnostic> {
-        if !matches!(mod_name, "fs" | "io" | "env") {
+        if !matches!(mod_name, "fs" | "io" | "env" | "ml") {
             return Err(Diagnostic::error(
                 format!("unknown standard module 'std.{}'", mod_name),
                 span,
@@ -1461,20 +1875,30 @@ impl Checker {
             }
             ("env", "args") => {
                 if !args.is_empty() {
-                    return Err(Diagnostic::error("std.env.args() expects 0 arguments", span));
+                    return Err(Diagnostic::error(
+                        "std.env.args() expects 0 arguments",
+                        span,
+                    ));
                 }
                 Type::Vec(Box::new(Type::OwnedString))
             }
             ("env", "var") => {
                 if args.len() != 1 {
-                    return Err(Diagnostic::error("std.env.var(name) expects 1 argument", span));
+                    return Err(Diagnostic::error(
+                        "std.env.var(name) expects 1 argument",
+                        span,
+                    ));
                 }
                 self.check_str_like_arg(&args[0])?;
                 Type::Option(Box::new(Type::OwnedString))
             }
+            ("ml", _) => return self.check_std_ml_call(method, args, span),
             _ => {
                 return Err(Diagnostic::error(
-                    format!("standard module 'std.{}' has no function '{}'", mod_name, method),
+                    format!(
+                        "standard module 'std.{}' has no function '{}'",
+                        mod_name, method
+                    ),
                     span,
                 ));
             }
@@ -1487,5 +1911,4 @@ impl Checker {
         );
         Ok(ret)
     }
-
 }

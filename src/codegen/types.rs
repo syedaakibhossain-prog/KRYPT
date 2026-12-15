@@ -78,6 +78,38 @@ impl<'a> Codegen<'a> {
             self.line("");
         }
 
+        // 4c. Pointer-backed JoinHandle / Channel / Mutex forward typedefs
+        for inner in &self.checked.join_handle_types {
+            let jname = Type::JoinHandle(Box::new(inner.clone())).mangle_c_ident();
+            self.line(&format!(
+                "typedef struct KryptJH_{} KryptJH_{};",
+                jname, jname
+            ));
+            self.line(&format!("typedef KryptJH_{}* {};", jname, jname));
+        }
+        for inner in &self.checked.channel_types {
+            let cname = Type::Channel(Box::new(inner.clone())).mangle_c_ident();
+            self.line(&format!(
+                "typedef struct KryptChan_{} KryptChan_{};",
+                cname, cname
+            ));
+            self.line(&format!("typedef KryptChan_{}* {};", cname, cname));
+        }
+        for inner in &self.checked.mutex_types {
+            let mname = Type::Mutex(Box::new(inner.clone())).mangle_c_ident();
+            self.line(&format!(
+                "typedef struct KryptMutex_{} KryptMutex_{};",
+                mname, mname
+            ));
+            self.line(&format!("typedef KryptMutex_{}* {};", mname, mname));
+        }
+        if !self.checked.join_handle_types.is_empty()
+            || !self.checked.channel_types.is_empty()
+            || !self.checked.mutex_types.is_empty()
+        {
+            self.line("");
+        }
+
         // 5. Option/Result types that do not embed incomplete user value structs/enums directly
         let mut emitted_generics = BTreeSet::new();
         for inner in &self.checked.option_types {
@@ -223,6 +255,18 @@ impl<'a> Codegen<'a> {
             let hname = Type::HashMap(Box::new(k.clone()), Box::new(v.clone())).mangle_c_ident();
             self.line(&format!("static void krypt_drop_{}({}* m);", hname, hname));
         }
+        for inner in &self.checked.join_handle_types {
+            let jname = Type::JoinHandle(Box::new(inner.clone())).mangle_c_ident();
+            self.line(&format!("static void krypt_drop_{}({}* hp);", jname, jname));
+        }
+        for inner in &self.checked.channel_types {
+            let cname = Type::Channel(Box::new(inner.clone())).mangle_c_ident();
+            self.line(&format!("static void krypt_drop_{}({}* cp);", cname, cname));
+        }
+        for inner in &self.checked.mutex_types {
+            let mname = Type::Mutex(Box::new(inner.clone())).mangle_c_ident();
+            self.line(&format!("static void krypt_drop_{}({}* mp);", mname, mname));
+        }
         for inner in &self.checked.option_types {
             if inner.needs_drop(&self.checked.structs, &self.checked.enums) {
                 let name = Type::Option(Box::new(inner.clone())).mangle_c_ident();
@@ -265,6 +309,15 @@ impl<'a> Codegen<'a> {
         for (k, v) in &self.checked.hashmap_types {
             self.emit_hashmap_helpers(k, v);
         }
+        for inner in &self.checked.join_handle_types {
+            self.emit_join_handle_helpers(inner);
+        }
+        for inner in &self.checked.channel_types {
+            self.emit_channel_helpers(inner);
+        }
+        for inner in &self.checked.mutex_types {
+            self.emit_mutex_helpers(inner);
+        }
         for inner in &self.checked.slice_types {
             self.emit_slice_helpers(inner);
         }
@@ -282,7 +335,6 @@ impl<'a> Codegen<'a> {
         }
         self.emit_std_helpers();
     }
-
 
     pub(super) fn emit_struct_typedef(&mut self, info: &StructInfo) {
         self.line(&format!("struct {} {{", c_ident(&info.name)));
@@ -306,7 +358,8 @@ impl<'a> Codegen<'a> {
             self.indent += 1;
             for (fname, fty) in &info.fields {
                 if fty.needs_drop(&self.checked.structs, &self.checked.enums) {
-                    let drop_call = self.drop_expr_for_type(fty, &format!("&v->{}", c_ident(fname)));
+                    let drop_call =
+                        self.drop_expr_for_type(fty, &format!("&v->{}", c_ident(fname)));
                     self.line(&format!("{};", drop_call));
                 }
             }
@@ -477,7 +530,10 @@ impl<'a> Codegen<'a> {
     pub(super) fn emit_box_helpers(&mut self, inner: &Type) {
         let bname = Type::Box(Box::new(inner.clone())).mangle_c_ident();
         let ct = c_type(inner);
-        self.line(&format!("static {} krypt_new_{}({} val) {{", bname, bname, ct));
+        self.line(&format!(
+            "static {} krypt_new_{}({} val) {{",
+            bname, bname, ct
+        ));
         self.indent += 1;
         self.line(&format!("{} p = ({})malloc(sizeof({}));", bname, bname, ct));
         self.line("*p = val;");
@@ -486,7 +542,10 @@ impl<'a> Codegen<'a> {
         self.line("}");
         self.line("");
 
-        self.line(&format!("static {} krypt_into_{}({}* bp) {{", ct, bname, bname));
+        self.line(&format!(
+            "static {} krypt_into_{}({}* bp) {{",
+            ct, bname, bname
+        ));
         self.indent += 1;
         self.line(&format!("{} val = **bp;", ct));
         self.line("free(*bp);");
@@ -496,7 +555,10 @@ impl<'a> Codegen<'a> {
         self.line("}");
         self.line("");
 
-        self.line(&format!("static void krypt_drop_{}({}* bp) {{", bname, bname));
+        self.line(&format!(
+            "static void krypt_drop_{}({}* bp) {{",
+            bname, bname
+        ));
         self.indent += 1;
         self.line("if (bp && *bp) {");
         self.indent += 1;
@@ -527,7 +589,10 @@ impl<'a> Codegen<'a> {
         self.line("");
 
         // push
-        self.line(&format!("static void krypt_push_{}({}* v, {} val) {{", vname, vname, ct));
+        self.line(&format!(
+            "static void krypt_push_{}({}* v, {} val) {{",
+            vname, vname, ct
+        ));
         self.indent += 1;
         self.line("if (v->len >= v->cap) {");
         self.indent += 1;
@@ -547,7 +612,10 @@ impl<'a> Codegen<'a> {
         // Option-returning helpers (pop, get) if Option[inner] exists
         if self.checked.option_types.contains(inner) {
             let opt_name = Type::Option(Box::new(inner.clone())).mangle_c_ident();
-            self.line(&format!("static {} krypt_pop_{}({}* v) {{", opt_name, vname, vname));
+            self.line(&format!(
+                "static {} krypt_pop_{}({}* v) {{",
+                opt_name, vname, vname
+            ));
             self.indent += 1;
             self.line(&format!("{} out;", opt_name));
             self.line("if (v->len == 0) { out.is_some = false; return out; }");
@@ -607,13 +675,19 @@ impl<'a> Codegen<'a> {
         self.line("");
 
         // clone
-        self.line(&format!("static {} krypt_clone_{}(const {}* v) {{", vname, vname, vname));
+        self.line(&format!(
+            "static {} krypt_clone_{}(const {}* v) {{",
+            vname, vname, vname
+        ));
         self.indent += 1;
         self.line(&format!("{} out = krypt_new_{}();", vname, vname));
         self.line("for (int64_t i = 0; i < v->len; i++) {");
         self.indent += 1;
         if *inner == Type::OwnedString {
-            self.line(&format!("krypt_push_{}(&out, krypt_string_clone(&v->data[i]));", vname));
+            self.line(&format!(
+                "krypt_push_{}(&out, krypt_string_clone(&v->data[i]));",
+                vname
+            ));
         } else {
             self.line(&format!("krypt_push_{}(&out, v->data[i]);", vname));
         }
@@ -625,7 +699,10 @@ impl<'a> Codegen<'a> {
         self.line("");
 
         // drop
-        self.line(&format!("static void krypt_drop_{}({}* v) {{", vname, vname));
+        self.line(&format!(
+            "static void krypt_drop_{}({}* v) {{",
+            vname, vname
+        ));
         self.indent += 1;
         self.line("if (v && v->data) {");
         self.indent += 1;
@@ -657,7 +734,10 @@ impl<'a> Codegen<'a> {
             self.line("size_t dlen = strlen(delim);");
             self.line("if (dlen == 0) {");
             self.indent += 1;
-            self.line(&format!("krypt_push_{}(&out, krypt_string_from(s));", vname));
+            self.line(&format!(
+                "krypt_push_{}(&out, krypt_string_from(s));",
+                vname
+            ));
             self.line("return out;");
             self.indent -= 1;
             self.line("}");
@@ -672,7 +752,10 @@ impl<'a> Codegen<'a> {
             self.line("cur = found + dlen;");
             self.indent -= 1;
             self.line("}");
-            self.line(&format!("krypt_push_{}(&out, krypt_string_from(cur));", vname));
+            self.line(&format!(
+                "krypt_push_{}(&out, krypt_string_from(cur));",
+                vname
+            ));
             self.line("return out;");
             self.indent -= 1;
             self.line("}");
@@ -699,14 +782,18 @@ impl<'a> Codegen<'a> {
         let hash_stored_expr = |var: &str| -> String {
             match k {
                 Type::Str => format!("krypt_hash_str({})", var),
-                Type::OwnedString => format!("krypt_hash_str(({}).data ? ({}).data : \"\")", var, var),
+                Type::OwnedString => {
+                    format!("krypt_hash_str(({}).data ? ({}).data : \"\")", var, var)
+                }
                 _ => format!("krypt_hash_u64((uint64_t)({}))", var),
             }
         };
         let eq_lookup_expr = |a: &str, b: &str| -> String {
             match k {
                 Type::Str => format!("strcmp({}, {}) == 0", a, b),
-                Type::OwnedString => format!("strcmp(({}).data ? ({}).data : \"\", {}) == 0", a, a, b),
+                Type::OwnedString => {
+                    format!("strcmp(({}).data ? ({}).data : \"\", {}) == 0", a, a, b)
+                }
                 _ => format!("({}) == ({})", a, b),
             }
         };
@@ -893,7 +980,10 @@ impl<'a> Codegen<'a> {
         }
 
         // drop
-        self.line(&format!("static void krypt_drop_{}({}* m) {{", hname, hname));
+        self.line(&format!(
+            "static void krypt_drop_{}({}* m) {{",
+            hname, hname
+        ));
         self.indent += 1;
         self.line("if (m && m->entries) {");
         self.indent += 1;
@@ -966,9 +1056,14 @@ impl<'a> Codegen<'a> {
     pub(super) fn drop_expr_for_type(&self, ty: &Type, ptr_expr: &str) -> String {
         match ty {
             Type::OwnedString => format!("krypt_string_drop({})", ptr_expr),
+            Type::Tensor => format!("krypt_drop_Tensor({})", ptr_expr),
+            Type::Tape => format!("krypt_drop_Tape({})", ptr_expr),
             Type::Vec(_)
             | Type::Box(_)
             | Type::HashMap(_, _)
+            | Type::JoinHandle(_)
+            | Type::Channel(_)
+            | Type::Mutex(_)
             | Type::Struct(_)
             | Type::Enum(_)
             | Type::Option(_)
@@ -979,4 +1074,283 @@ impl<'a> Codegen<'a> {
         }
     }
 
+    pub(super) fn emit_join_handle_helpers(&mut self, inner: &Type) {
+        let jname = Type::JoinHandle(Box::new(inner.clone())).mangle_c_ident();
+        self.line(&format!("struct KryptJH_{} {{", jname));
+        self.indent += 1;
+        self.line("krypt_thread_t thread;");
+        self.line("bool joined;");
+        if *inner != Type::Unit {
+            self.line(&format!("{} result;", c_type(inner)));
+        }
+        self.indent -= 1;
+        self.line("};");
+        self.line("");
+
+        self.line(&format!(
+            "static {} krypt_join_{}({} h) {{",
+            c_type(inner),
+            jname,
+            jname
+        ));
+        self.indent += 1;
+        self.line("if (!h->joined) {");
+        self.indent += 1;
+        self.line("krypt_thread_join(h->thread);");
+        self.line("h->joined = true;");
+        self.indent -= 1;
+        self.line("}");
+        if *inner == Type::Unit {
+            self.line("free(h);");
+        } else {
+            self.line(&format!("{} out = h->result;", c_type(inner)));
+            self.line("free(h);");
+            self.line("return out;");
+        }
+        self.indent -= 1;
+        self.line("}");
+        self.line("");
+
+        self.line(&format!(
+            "static void krypt_drop_{}({}* hp) {{",
+            jname, jname
+        ));
+        self.indent += 1;
+        self.line("if (hp && *hp) {");
+        self.indent += 1;
+        self.line(&format!("{} h = *hp;", jname));
+        self.line("if (!h->joined) {");
+        self.indent += 1;
+        self.line("krypt_thread_join(h->thread);");
+        self.line("h->joined = true;");
+        if inner.needs_drop(&self.checked.structs, &self.checked.enums) {
+            let d = self.drop_expr_for_type(inner, "&h->result");
+            self.line(&format!("{};", d));
+        }
+        self.indent -= 1;
+        self.line("}");
+        self.line("free(h);");
+        self.line("*hp = NULL;");
+        self.indent -= 1;
+        self.line("}");
+        self.indent -= 1;
+        self.line("}");
+        self.line("");
+    }
+
+    pub(super) fn emit_channel_helpers(&mut self, inner: &Type) {
+        let cname = Type::Channel(Box::new(inner.clone())).mangle_c_ident();
+        let ct = c_type(inner);
+        let opt_name = Type::Option(Box::new(inner.clone())).mangle_c_ident();
+
+        self.line(&format!("typedef struct KryptChanNode_{} {{", cname));
+        self.indent += 1;
+        if *inner != Type::Unit {
+            self.line(&format!("{} val;", ct));
+        } else {
+            self.line("int _dummy;");
+        }
+        self.line(&format!("struct KryptChanNode_{}* next;", cname));
+        self.indent -= 1;
+        self.line(&format!("}} KryptChanNode_{};", cname));
+        self.line("");
+
+        self.line(&format!("struct KryptChan_{} {{", cname));
+        self.indent += 1;
+        self.line("krypt_mutex_t mu;");
+        self.line("krypt_cond_t cv;");
+        self.line(&format!("KryptChanNode_{}* head;", cname));
+        self.line(&format!("KryptChanNode_{}* tail;", cname));
+        self.line("bool closed;");
+        self.indent -= 1;
+        self.line("};");
+        self.line("");
+
+        self.line(&format!("static {} krypt_new_{}(void) {{", cname, cname));
+        self.indent += 1;
+        self.line(&format!(
+            "{} c = ({})calloc(1, sizeof(KryptChan_{}));",
+            cname, cname, cname
+        ));
+        self.line("krypt_mutex_init(&c->mu);");
+        self.line("krypt_cond_init(&c->cv);");
+        self.line("return c;");
+        self.indent -= 1;
+        self.line("}");
+        self.line("");
+
+        let val_param = if *inner == Type::Unit {
+            String::new()
+        } else {
+            format!(", {} v", ct)
+        };
+        self.line(&format!(
+            "static void krypt_send_{}({} c{}) {{",
+            cname, cname, val_param
+        ));
+        self.indent += 1;
+        self.line(&format!(
+            "KryptChanNode_{}* n = (KryptChanNode_{}*)malloc(sizeof(KryptChanNode_{}));",
+            cname, cname, cname
+        ));
+        if *inner != Type::Unit {
+            self.line("n->val = v;");
+        } else {
+            self.line("n->_dummy = 0;");
+        }
+        self.line("n->next = NULL;");
+        self.line("krypt_mutex_lock(&c->mu);");
+        self.line("if (c->closed) {");
+        self.indent += 1;
+        self.line("krypt_mutex_unlock(&c->mu);");
+        if inner.needs_drop(&self.checked.structs, &self.checked.enums) {
+            let d = self.drop_expr_for_type(inner, "&n->val");
+            self.line(&format!("{};", d));
+        }
+        self.line("free(n);");
+        self.line("return;");
+        self.indent -= 1;
+        self.line("}");
+        self.line("if (c->tail) { c->tail->next = n; } else { c->head = n; }");
+        self.line("c->tail = n;");
+        self.line("krypt_cond_signal(&c->cv);");
+        self.line("krypt_mutex_unlock(&c->mu);");
+        self.indent -= 1;
+        self.line("}");
+        self.line("");
+
+        self.line(&format!(
+            "static {} krypt_recv_{}({} c) {{",
+            opt_name, cname, cname
+        ));
+        self.indent += 1;
+        self.line(&format!("{} out;", opt_name));
+        self.line("krypt_mutex_lock(&c->mu);");
+        self.line("while (!c->head && !c->closed) {");
+        self.indent += 1;
+        self.line("krypt_cond_wait(&c->cv, &c->mu);");
+        self.indent -= 1;
+        self.line("}");
+        self.line("if (c->head) {");
+        self.indent += 1;
+        self.line(&format!("KryptChanNode_{}* n = c->head;", cname));
+        self.line("c->head = n->next;");
+        self.line("if (!c->head) c->tail = NULL;");
+        self.line("krypt_mutex_unlock(&c->mu);");
+        self.line("out.is_some = true;");
+        if *inner != Type::Unit {
+            self.line("out.value = n->val;");
+        }
+        self.line("free(n);");
+        self.line("return out;");
+        self.indent -= 1;
+        self.line("}");
+        self.line("krypt_mutex_unlock(&c->mu);");
+        self.line("out.is_some = false;");
+        self.line("return out;");
+        self.indent -= 1;
+        self.line("}");
+        self.line("");
+
+        self.line(&format!(
+            "static void krypt_close_{}({} c) {{",
+            cname, cname
+        ));
+        self.indent += 1;
+        self.line("krypt_mutex_lock(&c->mu);");
+        self.line("c->closed = true;");
+        self.line("krypt_cond_broadcast(&c->cv);");
+        self.line("krypt_mutex_unlock(&c->mu);");
+        self.indent -= 1;
+        self.line("}");
+        self.line("");
+
+        self.line(&format!(
+            "static void krypt_drop_{}({}* cp) {{",
+            cname, cname
+        ));
+        self.indent += 1;
+        self.line("if (cp && *cp) {");
+        self.indent += 1;
+        self.line(&format!("{} c = *cp;", cname));
+        self.line(&format!("KryptChanNode_{}* cur = c->head;", cname));
+        self.line("while (cur) {");
+        self.indent += 1;
+        self.line(&format!("KryptChanNode_{}* nxt = cur->next;", cname));
+        if inner.needs_drop(&self.checked.structs, &self.checked.enums) {
+            let d = self.drop_expr_for_type(inner, "&cur->val");
+            self.line(&format!("{};", d));
+        }
+        self.line("free(cur);");
+        self.line("cur = nxt;");
+        self.indent -= 1;
+        self.line("}");
+        self.line("krypt_cond_destroy(&c->cv);");
+        self.line("krypt_mutex_destroy(&c->mu);");
+        self.line("free(c);");
+        self.line("*cp = NULL;");
+        self.indent -= 1;
+        self.line("}");
+        self.indent -= 1;
+        self.line("}");
+        self.line("");
+    }
+
+    pub(super) fn emit_mutex_helpers(&mut self, inner: &Type) {
+        let mname = Type::Mutex(Box::new(inner.clone())).mangle_c_ident();
+        let ct = c_type(inner);
+        self.line(&format!("struct KryptMutex_{} {{", mname));
+        self.indent += 1;
+        self.line("krypt_mutex_t mu;");
+        if *inner != Type::Unit {
+            self.line(&format!("{} val;", ct));
+        }
+        self.indent -= 1;
+        self.line("};");
+        self.line("");
+
+        let val_param = if *inner == Type::Unit {
+            "void".to_string()
+        } else {
+            format!("{} v", ct)
+        };
+        self.line(&format!(
+            "static {} krypt_new_{}({}) {{",
+            mname, mname, val_param
+        ));
+        self.indent += 1;
+        self.line(&format!(
+            "{} m = ({})malloc(sizeof(KryptMutex_{}));",
+            mname, mname, mname
+        ));
+        self.line("krypt_mutex_init(&m->mu);");
+        if *inner != Type::Unit {
+            self.line("m->val = v;");
+        }
+        self.line("return m;");
+        self.indent -= 1;
+        self.line("}");
+        self.line("");
+
+        self.line(&format!(
+            "static void krypt_drop_{}({}* mp) {{",
+            mname, mname
+        ));
+        self.indent += 1;
+        self.line("if (mp && *mp) {");
+        self.indent += 1;
+        self.line(&format!("{} m = *mp;", mname));
+        if inner.needs_drop(&self.checked.structs, &self.checked.enums) {
+            let d = self.drop_expr_for_type(inner, "&m->val");
+            self.line(&format!("{};", d));
+        }
+        self.line("krypt_mutex_destroy(&m->mu);");
+        self.line("free(m);");
+        self.line("*mp = NULL;");
+        self.indent -= 1;
+        self.line("}");
+        self.indent -= 1;
+        self.line("}");
+        self.line("");
+    }
 }

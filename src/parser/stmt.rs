@@ -1,7 +1,7 @@
 use crate::token::TokenKind;
 
-use crate::span::Diagnostic;
 use super::*;
+use crate::span::Diagnostic;
 
 impl<'a> Parser<'a> {
     pub(super) fn parse_block(&mut self) -> Result<Vec<Stmt>, Diagnostic> {
@@ -45,6 +45,7 @@ impl<'a> Parser<'a> {
             TokenKind::For => self.parse_for(),
             TokenKind::Match => self.parse_match(),
             TokenKind::Unsafe => self.parse_unsafe(),
+            TokenKind::Parallel => self.parse_parallel(),
             _ => self.parse_assign_or_expr_stmt(),
         }
     }
@@ -56,6 +57,17 @@ impl<'a> Parser<'a> {
         let end = body.last().map(|s| s.span).unwrap_or(start);
         Ok(Stmt {
             kind: StmtKind::Unsafe { body },
+            span: start.merge(end),
+        })
+    }
+
+    pub(super) fn parse_parallel(&mut self) -> Result<Stmt, Diagnostic> {
+        let start = self.expect(&TokenKind::Parallel, "'parallel'")?.span;
+        self.expect(&TokenKind::Colon, "':'")?;
+        let body = self.parse_block()?;
+        let end = body.last().map(|s| s.span).unwrap_or(start);
+        Ok(Stmt {
+            kind: StmtKind::Parallel { body },
             span: start.merge(end),
         })
     }
@@ -349,5 +361,4 @@ impl<'a> Parser<'a> {
             })
         }
     }
-
 }

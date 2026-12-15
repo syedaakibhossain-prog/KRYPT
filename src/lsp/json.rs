@@ -104,7 +104,10 @@ impl<'a> JsonParser<'a> {
             Some(b'[') => self.parse_array(),
             Some(b'{') => self.parse_object(),
             Some(b'-') | Some(b'0'..=b'9') => self.parse_number(),
-            other => Err(format!("unexpected byte {:?} at offset {}", other, self.pos)),
+            other => Err(format!(
+                "unexpected byte {:?} at offset {}",
+                other, self.pos
+            )),
         }
     }
 
@@ -157,7 +160,8 @@ impl<'a> JsonParser<'a> {
                 }
                 self.pos += 1;
             } else {
-                let rest = std::str::from_utf8(&self.bytes[self.pos..]).map_err(|e| e.to_string())?;
+                let rest =
+                    std::str::from_utf8(&self.bytes[self.pos..]).map_err(|e| e.to_string())?;
                 let ch = rest.chars().next().ok_or("eof in string")?;
                 s.push(ch);
                 self.pos += ch.len_utf8();
@@ -192,7 +196,9 @@ impl<'a> JsonParser<'a> {
         let raw = std::str::from_utf8(&self.bytes[start..self.pos])
             .map_err(|e| e.to_string())?
             .to_string();
-        let val: f64 = raw.parse().map_err(|e: std::num::ParseFloatError| e.to_string())?;
+        let val: f64 = raw
+            .parse()
+            .map_err(|e: std::num::ParseFloatError| e.to_string())?;
         Ok(Json::Num(val, raw))
     }
 
@@ -264,10 +270,7 @@ pub(super) fn json_rpc_error(id: &Json, code: i32, message: &str) -> String {
         (
             "error".to_string(),
             Json::Obj(vec![
-                (
-                    "code".to_string(),
-                    Json::Num(code as f64, code.to_string()),
-                ),
+                ("code".to_string(), Json::Num(code as f64, code.to_string())),
                 ("message".to_string(), Json::Str(message.to_string())),
             ]),
         ),
