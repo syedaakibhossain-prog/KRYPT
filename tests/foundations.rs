@@ -265,3 +265,28 @@ fn typed_hir_records_the_element_type_and_keeps_the_c_backend_in_sync() {
     ));
     assert!(kryptc::compile_to_c(src).unwrap().contains("bool flag ="));
 }
+
+#[test]
+fn bundled_packages_are_loaded_once_and_imported_per_file() {
+    let project = Project::new("std_packages");
+    project.write(
+        "other.kr",
+        "import std.math\ndef magnitude(n: f64) -> f64:\n    return math.abs(n)\n",
+    );
+    let src = "import other\nimport std.math\ndef main():\n    println(\"{}\", std.math.abs(other.magnitude(-4.0)))\n";
+    let path = project.write("main.kr", src);
+    let (loaded, c) = compile_file_to_c(&path).unwrap();
+    assert_eq!(
+        loaded
+            .sources
+            .files()
+            .filter(|(_, file)| file.filename == "stdlib/math.kr")
+            .count(),
+        1
+    );
+    assert!(c.contains("krypt_std_math_abs"));
+    assert!(!c.contains("krypt_std_stats_sum"));
+    let err = check_file_with_override(&path, &src.replace("import std.math\n", "")).unwrap_err();
+    assert!(err.message.contains("not imported"), "{err:?}");
+    assert_eq!(err.span.line, 3);
+}

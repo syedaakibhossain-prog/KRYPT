@@ -1,28 +1,23 @@
 # 1. How Krypt Works
 
-Krypt is an **Ahead-of-Time (AOT)** compiled systems language. Unlike Python, there is no interpreter or runtime garbage collector; unlike C, memory ownership, move semantics, and reference aliasing are verified **at compile time** before any machine code is generated.
+The compiler reads the entry file, follows its imports and checks each concrete function. Use `kryptc check` for fast feedback, `kryptc emit-c` to inspect the generated code, and `kryptc run` to execute a program.
 
-### Compilation Pipeline
+### Compilation pipeline
 
-```text
-  source.kr  (+ imported .kr modules)
-     │
-     ▼
-  1. Lexer          Converts indentation into INDENT / DEDENT tokens (rejects tabs)
-     │
-     ▼
-  2. Parser         Builds a strongly-typed Abstract Syntax Tree (AST)
-     │
-     ▼
-  3. Type & Borrow  Infers types, checks Move semantics, & / &mut aliasing, traits,
-     Checker        generics, and unsafe boundaries
-     │
-     ▼
-  4. C99 Codegen    Lowers AST into readable ISO C99 + deterministic RAII drops
-     │
-     ▼
-  5. GCC Backend    Compiles C99 (-std=c99 -O2) into a native binary
-```
+| Stage | What the compiler does | Implementation |
+|---|---|---|
+| Load and parse | Assigns each source snapshot a file ID, tokenizes indentation, builds an abstract syntax tree and resolves imports. Each syntax node has a file-local identity. | `source.rs`, `loader.rs`, `lexer.rs`, `parser.rs` |
+| Resolve and type-check | Collects definitions, resolves calls, specializes generics and checks types, borrows and captures. The checker records types and call targets for each concrete function. | `checker/`, `stdlib.rs` |
+| Analyze control flow | Builds a typed high-level representation (HIR) and a control-flow graph. The graph tracks return coverage and moves through branches, loop back edges, `break` and `continue`. | `hir.rs`, `cfg.rs`, `checker/moves.rs` |
+| Plan cleanup | Determines which owned locals need cleanup at each exit. Live flags distinguish values still owned from values already moved. | `drops.rs` |
+| Emit C99 | Uses the checked program, specialized functions and cleanup plan to generate one C file. It embeds the required runtime fragments and adapters for concrete types. | `codegen/` and `runtime/` |
+| Build and execute | Invokes GCC for `build`, `run` and `test`. On non-Windows targets the driver adds `-lm` or `-pthread` when needed. | `main.rs` |
+
+The source and node IDs belong to one compilation. The compiler rebuilds them when it parses a new snapshot. Diagnostics for imported code use that file's source. Editor diagnostics can point to the import in the open buffer and include the dependency location.
+
+### Where standard-library code runs
+
+`import std.stats` loads the bundled `stdlib/stats.kr` once. Its functions go through ordinary type and ownership checking. Native calls such as `std.fs.read_to_string` use a shared signature table in `src/stdlib.rs`. The C backend converts native results to Krypt types. The generated program needs no separate installation of the `stdlib/` or `runtime/` directories.
 
 ### Krypt Compared to Python, Rust, and C
 
@@ -35,8 +30,6 @@ Krypt is an **Ahead-of-Time (AOT)** compiled systems language. Unlike Python, th
 | Generics Syntax | `list[int]` | Macros / `void*` | `Vec<T>` | **`Vec[T]` (square brackets)** |
 | Backend | Bytecode VM | Machine code | LLVM | **ISO C99 + `gcc` (native binary)** |
 
-### Key Architectural Guarantees
+### Memory management and its limits
 
-- **Zero Garbage Collector**: Heap values (`String`, `Vec[T]`, `Box[T]`, `HashMap[K, V]`) are freed deterministically when their owning variable leaves scope. The compiler tracks move state and emits automatic cleanup code.
-- **Compile-Time Memory Safety**: Use-after-move, mutating while borrowed, multiple simultaneous `&mut` borrows, and returning references to local stack variables are all caught by `kryptc` before compilation finishes.
-- **Inspectable Output**: Because `kryptc` lowers Krypt to standard C99, you can run `kryptc emit-c file.kr` at any time to see the exact C structs, vtables, and `drop` logic generated for your program.
+The compiler inserts cleanup for owned values as scopes exit. It checks moves across reachable statement paths and tracks lexical borrows. It can reject a borrowed result when it cannot prove where the reference came from. Raw pointer operations and foreign calls still require the programmer to uphold their contracts. Checks such as index bounds and tensor shape compatibility run in the generated program.

@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::ast::*;
-use crate::span::{Diagnostic, Span};
+use crate::span::Diagnostic;
 use crate::types::{sanitize_c_ident, EnumInfo, FnSig, StructInfo, Type};
 
 mod borrow;
@@ -9,6 +9,8 @@ mod calls;
 mod collect;
 mod expr;
 mod ml;
+mod moves;
+use moves::{LocalId, Moves};
 mod stmt;
 mod types;
 
@@ -98,29 +100,29 @@ pub struct MonoFn {
     pub info: FnTypeInfo,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum OwnershipState {
-    Owned,
-    Moved(Span),
-    MaybeMoved(Span),
+#[derive(Debug, Default)]
+struct Scope {
+    bindings: HashMap<String, VarInfo>,
+    // A loan belongs to its lexical scope even when its binding is shadowed.
+    loans: Vec<(LocalId, bool)>,
 }
 
-type MoveStates = Vec<HashMap<String, OwnershipState>>;
-
-struct LoopStates {
-    entry: MoveStates,
-    // Include the zero-iteration path and merge each explicit break into it.
-    exits: MoveStates,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    Caller(LocalId),
+    Local(LocalId),
+    Static,
+    Unknown,
 }
 
 #[derive(Debug, Clone)]
 struct VarInfo {
     ty: Type,
     is_mut: bool,
-    state: OwnershipState,
+    id: LocalId,
     shared_borrows: usize,
     mut_borrowed: bool,
-    borrows_from: Option<(String, bool)>,
+    origin: Origin,
     has_captures: bool,
     is_borrowed_binding: bool,
 }
@@ -160,6 +162,7 @@ pub fn check_with_modules(
         fn_wrappers: BTreeMap::new(),
         test_fns: Vec::new(),
         std_modules: BTreeSet::new(),
+        std_imports: HashMap::new(),
         variant_to_enum: HashMap::new(),
         option_types: BTreeSet::new(),
         result_types: BTreeSet::new(),
@@ -183,7 +186,8 @@ pub fn check_with_modules(
         current_return: Type::Unit,
         current_self_ty: None,
         current_type_subst: BTreeMap::new(),
-        loops: Vec::new(),
+        loop_depth: 0,
+        moves: Moves::default(),
         unsafe_depth: 0,
         needs_math: false,
         needs_threads: false,
@@ -242,6 +246,7 @@ struct Checker {
     fn_wrappers: BTreeMap<String, Type>,
     test_fns: Vec<String>,
     std_modules: BTreeSet<String>,
+    std_imports: HashMap<crate::source::FileId, BTreeSet<String>>,
     variant_to_enum: HashMap<String, String>,
     option_types: BTreeSet<Type>,
     result_types: BTreeSet<(Type, Type)>,
@@ -257,7 +262,7 @@ struct Checker {
     info: FnTypeInfo,
     dyn_traits: BTreeMap<String, Vec<DynTraitMethod>>,
     dyn_vtable_impls: BTreeMap<(String, String), Type>,
-    scopes: Vec<HashMap<String, VarInfo>>,
+    scopes: Vec<Scope>,
     closure_captures: Vec<(usize, BTreeMap<String, Type>)>,
     parallel_scopes: Vec<usize>,
     parallel_borrows: Vec<Vec<(String, bool)>>,
@@ -265,7 +270,8 @@ struct Checker {
     current_return: Type,
     current_self_ty: Option<Type>,
     current_type_subst: BTreeMap<String, Type>,
-    loops: Vec<LoopStates>,
+    loop_depth: usize,
+    moves: Moves,
     unsafe_depth: usize,
     needs_math: bool,
     needs_threads: bool,
@@ -274,27 +280,42 @@ struct Checker {
 
 impl Checker {
     pub(super) fn push_scope(&mut self) {
-        self.scopes.push(HashMap::new());
+        self.scopes.push(Scope::default());
     }
 
     pub(super) fn pop_scope(&mut self) {
         if let Some(scope) = self.scopes.pop() {
-            for (_, info) in scope {
-                if let Some((owner_name, is_mut_borrow)) = info.borrows_from {
-                    self.release_borrow(&owner_name, is_mut_borrow);
+            for (id, exclusive) in scope.loans {
+                if let Some(owner) = self
+                    .scopes
+                    .iter_mut()
+                    .rev()
+                    .flat_map(|s| s.bindings.values_mut())
+                    .find(|v| v.id == id)
+                {
+                    if exclusive {
+                        owner.mut_borrowed = false;
+                    } else {
+                        owner.shared_borrows -= 1;
+                    }
                 }
             }
         }
     }
 
-    pub(super) fn insert_var(&mut self, name: String, info: VarInfo) {
-        if let Some(scope) = self.scopes.last_mut() {
-            if let Some(old) = scope.insert(name, info) {
-                if let Some((owner_name, is_mut)) = old.borrows_from {
-                    self.release_borrow(&owner_name, is_mut);
-                }
-            }
+    fn retain_loan(&mut self, name: &str, exclusive: bool) {
+        let id = self.lookup_var(name).expect("checked borrow root").id;
+        self.scopes.last_mut().unwrap().loans.push((id, exclusive));
+    }
+
+    pub(super) fn insert_var(&mut self, name: String, mut info: VarInfo) {
+        info.id = self.moves.bind(&name);
+        if self.scopes.len() == 1
+            && matches!(info.ty, Type::Ref { .. } | Type::Slice(_) | Type::Str)
+        {
+            info.origin = Origin::Caller(info.id);
         }
+        self.scopes.last_mut().unwrap().bindings.insert(name, info);
     }
 
     pub(super) fn lookup_var(&self, name: &str) -> Option<&VarInfo> {
@@ -303,7 +324,7 @@ impl Checker {
 
     pub(super) fn lookup_var_with_depth(&self, name: &str) -> Option<(&VarInfo, usize)> {
         for (idx, scope) in self.scopes.iter().enumerate().rev() {
-            if let Some(info) = scope.get(name) {
+            if let Some(info) = scope.bindings.get(name) {
                 return Some((info, idx));
             }
         }
@@ -312,7 +333,7 @@ impl Checker {
 
     pub(super) fn lookup_var_mut(&mut self, name: &str) -> Option<&mut VarInfo> {
         for scope in self.scopes.iter_mut().rev() {
-            if let Some(info) = scope.get_mut(name) {
+            if let Some(info) = scope.bindings.get_mut(name) {
                 return Some(info);
             }
         }

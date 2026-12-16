@@ -78,6 +78,7 @@ fn load_program_inner(
         ..Loader::default()
     };
     loader.load(entry_path, None, None, override_entry_source)?;
+    expand_std(&mut loader.items, &mut loader.sources)?;
     Ok(LoadedProgram {
         entry_filename: entry_path.display().to_string(),
         entry_source: loader.sources.file(FileId::ENTRY).text.clone(),
@@ -87,6 +88,73 @@ fn load_program_inner(
         },
         module_aliases: loader.aliases,
     })
+}
+
+/// Keep the same loader and node identities for string and filesystem inputs.
+pub(crate) fn parse_source(source: &str) -> Result<(Module, SourceMap), Diagnostic> {
+    let mut sources = SourceMap::default();
+    let entry = sources.add(SourceFile {
+        filename: "<input>".into(),
+        text: source.into(),
+        entry_import: None,
+    });
+    let mut module = parser::parse(&lexer::lex_file(source, entry)?)?;
+    expand_std(&mut module.items, &mut sources).map_err(LoadError::for_entry)?;
+    Ok((module, sources))
+}
+
+/// Append each bundled package once after collecting user declarations. Package
+/// names are dotted, so they cannot alias a filesystem module or local binding.
+fn expand_std(items: &mut Vec<Item>, sources: &mut SourceMap) -> Result<(), LoadError> {
+    let mut seen = HashSet::new();
+    let mut functions = Vec::new();
+    for item in items.iter() {
+        let Item::Import(imp) = item else { continue };
+        let [root, name] = imp.path.as_slice() else {
+            continue;
+        };
+        if root != "std" || !seen.insert(name) {
+            continue;
+        }
+        let Some(text) = crate::stdlib::source(name) else {
+            continue;
+        };
+        let filename = format!("stdlib/{name}.kr");
+        let entry_import = sources
+            .file(imp.span.id.file)
+            .entry_import
+            .or(Some(imp.span));
+        let id = sources.add(SourceFile {
+            filename: filename.clone(),
+            text: text.into(),
+            entry_import,
+        });
+        let package = lexer::lex_file(text, id)
+            .and_then(|tokens| parser::parse(&tokens))
+            .map_err(|diagnostic| LoadError {
+                filename: filename.clone(),
+                source: text.into(),
+                diagnostic,
+                entry_import,
+            })?;
+        for item in package.items {
+            let Item::Fn(mut function) = item else {
+                return Err(LoadError {
+                    filename,
+                    source: text.into(),
+                    diagnostic: Diagnostic::error(
+                        "bundled packages support function declarations only",
+                        Default::default(),
+                    ),
+                    entry_import,
+                });
+            };
+            function.module_ns = Some(format!("std.{name}"));
+            functions.push(Item::Fn(function));
+        }
+    }
+    items.extend(functions);
+    Ok(())
 }
 
 #[derive(Default)]

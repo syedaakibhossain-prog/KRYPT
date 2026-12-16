@@ -1,0 +1,8 @@
+import std.math
+import std.stats
+
+def main():
+    let samples = [1.0, 2.0, 3.0, 4.0]
+    let average = std.stats.mean(&samples).unwrap_or(0.0)
+    let bounded = math.clamp(average, 0.0, 2.0)
+    println("mean = {}, bounded = {}", average, bounded)

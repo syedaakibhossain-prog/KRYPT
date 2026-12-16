@@ -1,0 +1,17 @@
+def abs(value: f64) -> f64:
+    if value == 0.0:
+        return 0.0
+    if value < 0.0:
+        return -value
+    return value
+
+def clamp(value: f64, low: f64, high: f64) -> f64:
+    assert(low <= high, "std.math.clamp requires low <= high")
+    if value < low:
+        return low
+    if value > high:
+        return high
+    return value
+
+def lerp(start: f64, end: f64, weight: f64) -> f64:
+    return start * (1.0 - weight) + end * weight

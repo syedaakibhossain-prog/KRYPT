@@ -1,0 +1,38 @@
+def consume(s: String) -> bool:
+    assert(s.len() > 0, "owned argument")
+    return true
+
+def fail() -> Result[i64, str]:
+    return Err("expected")
+
+def early() -> Result[i64, str]:
+    let guard = String.from("early")
+    let n = fail()?
+    return Ok(n)
+
+def main():
+    let mut i = 0
+    while String.from("abc").len() > i:
+        let step = String.from("step")
+        i += 1
+        match i:
+            case 1:
+                let arm = String.from("continue")
+                continue
+            case 2:
+                let arm = String.from("break")
+                break
+            case _:
+                return
+    assert(i == 2, "loop exit")
+    let skipped = String.from("skipped")
+    if true:
+        String.from("discarded")
+    elif consume(skipped):
+        assert(false, "elif should be skipped")
+    let rhs = String.from("short")
+    let result = false and consume(rhs)
+    assert(not result, "short circuit")
+    let err = early()
+    assert(err.is_err(), "early exit")
+    println("cleanup ok")

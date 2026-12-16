@@ -656,13 +656,19 @@ impl Checker {
                 return self.check_field_access(object, field, expr.span, false);
             }
             ExprKind::Call { callee, args } => {
-                self.check_call(callee, args, expected, expr.span)?
+                let result = self.check_call(callee, args, expected, expr.span)?;
+                self.check_argument_loans(args)?;
+                result
             }
             ExprKind::MethodCall {
                 receiver,
                 method,
                 args,
-            } => self.check_method_call(receiver, method, args, expected, expr.span)?,
+            } => {
+                let result = self.check_method_call(receiver, method, args, expected, expr.span)?;
+                self.check_argument_loans(args)?;
+                result
+            }
         };
 
         self.register_generic_type(&ty);
@@ -714,6 +720,7 @@ impl Checker {
         } else {
             SpawnCaptureKind::SharedRef
         };
+        self.record_capture_if_outer(name, &info.ty, depth, borrow_span)?;
         self.record_spawn_capture(name, &info.ty, depth, kind, borrow_span)?;
         self.record_expr_type(inner_span, info.ty.clone());
         Ok(info.ty)

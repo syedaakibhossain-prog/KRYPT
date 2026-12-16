@@ -23,7 +23,7 @@
 - [17. Traits, Generics & Dynamic Dispatch (`dyn Trait`)](ch17-traits-generics-dynamic-dispatch-dyn-trait.md)
 - [18. Low-Level Systems & C FFI (`unsafe`, Raw Pointers, `extern "C"`)](ch18-low-level-systems-c-ffi-unsafe-raw-pointers-extern-c.md)
 - [19. Modules & `krypt.toml` Projects](ch19-modules-krypt-toml-projects.md)
-- [20. Core Standard Library (`std.fs`, `std.io`, `std.env`) & `?` Operator](ch20-core-standard-library-std-fs-std-io-std-env-operator.md)
+- [20. Standard Library and Error Propagation](ch20-core-standard-library-std-fs-std-io-std-env-operator.md)
 - [21. Closures, Function Types & Higher-Order Methods](ch21-closures-function-types-higher-order-methods.md)
 - [22. Tooling (`kryptc fmt` & `kryptc lsp`), Examples & Roadmap](ch22-tooling-kryptc-fmt-kryptc-lsp-examples-roadmap.md)
 - [23. Structured Concurrency (`parallel:`, `spawn`, `Channel[T]`, `Mutex[T]`)](ch23-structured-concurrency-parallel-spawn-channel-t-mutex-t.md)
@@ -32,3 +32,4 @@
 # Reference
 
 - [Language Specification](spec.md)
+- [Native C99 interface](native-runtime.md)

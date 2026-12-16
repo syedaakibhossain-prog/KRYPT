@@ -2,6 +2,7 @@ pub mod ast;
 pub mod cfg;
 pub mod checker;
 pub mod codegen;
+pub mod drops;
 pub mod fmt;
 pub mod hir;
 pub mod lexer;
@@ -11,6 +12,7 @@ pub mod parser;
 pub mod project;
 pub mod source;
 pub mod span;
+pub mod stdlib;
 pub mod token;
 pub mod types;
 
@@ -19,23 +21,23 @@ use std::path::Path;
 use crate::span::Diagnostic;
 
 pub fn compile_to_c(source: &str) -> Result<String, Diagnostic> {
-    let tokens = lexer::lex(source)?;
-    let module = parser::parse(&tokens)?;
-    let checked = checker::check(&module)?;
+    let (module, checked) = check_buffer(source)?;
     Ok(codegen::emit_c(&module, &checked))
 }
 
 pub fn compile_to_c_tests(source: &str) -> Result<String, Diagnostic> {
-    let tokens = lexer::lex(source)?;
-    let module = parser::parse(&tokens)?;
-    let checked = checker::check(&module)?;
+    let (module, checked) = check_buffer(source)?;
     Ok(codegen::emit_c_tests(&module, &checked))
 }
 
 pub fn check_source(source: &str) -> Result<checker::CheckedModule, Diagnostic> {
-    let tokens = lexer::lex(source)?;
-    let module = parser::parse(&tokens)?;
-    checker::check(&module)
+    check_buffer(source).map(|(_, checked)| checked)
+}
+
+fn check_buffer(source: &str) -> Result<(ast::Module, checker::CheckedModule), Diagnostic> {
+    let (module, sources) = loader::parse_source(source)?;
+    let checked = checker::check(&module).map_err(|d| sources.for_entry(d))?;
+    Ok((module, checked))
 }
 
 pub struct CompileOutput {

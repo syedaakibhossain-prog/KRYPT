@@ -29,11 +29,13 @@ pub enum CallTarget {
         enum_name: String,
         variant_name: String,
     },
+    Native(&'static crate::stdlib::Native),
     Builtin(String),
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct FnTypeInfo {
+    pub drops: crate::drops::DropPlan,
     pub loop_elements: HashMap<NodeId, Type>,
     pub exhaustive_matches: BTreeSet<NodeId>,
     pub expr_types: HashMap<NodeId, TypedNode>,

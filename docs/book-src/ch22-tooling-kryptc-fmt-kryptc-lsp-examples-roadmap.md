@@ -25,11 +25,10 @@ kryptc fmt --check examples/dyn_traits.kr
 
 `kryptc lsp` starts a zero-dependency Language Server Protocol server speaking JSON-RPC 2.0 (`Content-Length` framing) over standard I/O:
 
-- `kryptc` automatically detects math (`std.ml`, `Tensor`, `Tape`) and thread (`parallel:` / `spawn` / `Channel` / `Mutex`) usage and links `-lm` and `-pthread` when invoking `gcc`.
 - **`textDocument/publishDiagnostics`**: Real-time lexing, parsing, type checking, and borrow checking errors with spans and `help:` hints on `didOpen`, `didChange`, and `didSave` (including resolving local sibling module `import`s for `file://` workspaces).
 - **`textDocument/hover`**: Inspects inferred types of expressions, `let` bindings, function signatures, structs, enums, and traits under the cursor.
 - **`textDocument/formatting`**: Formats `.kr` documents in memory using `kryptc fmt`.
-- **VS Code Extension ([`editors/vscode-krypt/`](editors/vscode-krypt/README.md))**: Packages syntax highlighting, indentation rules, `kryptc lsp` diagnostics/hover/formatting, and Run/Test commands into an installable `.vsix`.
+- **VS Code Extension ([`editors/vscode-krypt/`](https://github.com/syedaakibhossain-prog/KRYPT/blob/main/editors/vscode-krypt/README.md))**: Packages syntax highlighting, indentation rules, `kryptc lsp` diagnostics/hover/formatting, and Run/Test commands into an installable `.vsix`.
 
 ### Complete Runnable Example
 
@@ -69,22 +68,29 @@ def main() -> i64:
     return 0
 ```
 
-### Official Examples Index ([`examples/`](examples/))
+### Official Examples Index ([`examples/`](https://github.com/syedaakibhossain-prog/KRYPT/tree/main/examples))
 
-- [`examples/hello.kr`](examples/hello.kr) — Recursion, `for` ranges, `Option[i64]`, `match`
-- [`examples/ownership.kr`](examples/ownership.kr) — `String`, `&String`, `&mut String`, `.clone()`, move semantics
-- [`examples/shapes.kr`](examples/shapes.kr) — `struct`, `enum`, `Result[f64, str]`, pattern destructuring
-- [`examples/v02_showcase.kr`](examples/v02_showcase.kr) — Methods/`impl`, traits, generics, `Vec`, slices, `Box`, `unsafe` & C FFI
-- [`examples/file_tool.kr`](examples/file_tool.kr) — `std.fs`, `std.io`, `std.env`, `?` error propagation, and `Result` `main()`
-- [`examples/hashmap_and_tests.kr`](examples/hashmap_and_tests.kr) — `HashMap[K, V]`, string helpers, and `@test` functions
-- [`examples/closures_and_hof.kr`](examples/closures_and_hof.kr) — `fn(...)` types, capturing closures, `.map()`, `.filter()`, `.any()`, `.all()`
-- [`examples/dyn_traits.kr`](examples/dyn_traits.kr) — `&dyn Trait` fat-pointer vtable dispatch and `Vec[&dyn Trait]`
-- [`examples/parallel_demo.kr`](examples/parallel_demo.kr) — Structured concurrency with `parallel:`, `spawn`, `Channel[T]`, and `Mutex[T]`
-- [`examples/ml_training.kr`](examples/ml_training.kr) — Built-in `Tensor`, reverse-mode autograd `Tape`, Adam/SGD training, and `.accuracy()`
-- [`examples/modules_demo/`](examples/modules_demo/) — Multi-file `import` + `krypt.toml` project
+- [`examples/hello.kr`](https://github.com/syedaakibhossain-prog/KRYPT/blob/main/examples/hello.kr) — Recursion, `for` ranges, `Option[i64]`, `match`
+- [`examples/ownership.kr`](https://github.com/syedaakibhossain-prog/KRYPT/blob/main/examples/ownership.kr) — `String`, `&String`, `&mut String`, `.clone()`, move semantics
+- [`examples/shapes.kr`](https://github.com/syedaakibhossain-prog/KRYPT/blob/main/examples/shapes.kr) — `struct`, `enum`, `Result[f64, str]`, pattern destructuring
+- [`examples/v02_showcase.kr`](https://github.com/syedaakibhossain-prog/KRYPT/blob/main/examples/v02_showcase.kr) — Methods/`impl`, traits, generics, `Vec`, slices, `Box`, `unsafe` & C FFI
+- [`examples/std_packages.kr`](https://github.com/syedaakibhossain-prog/KRYPT/blob/main/examples/std_packages.kr) - Borrow a vector, compute its mean and clamp the result in Krypt
+- [`examples/file_tool.kr`](https://github.com/syedaakibhossain-prog/KRYPT/blob/main/examples/file_tool.kr) — `std.fs`, `std.io`, `std.env`, `?` error propagation, and `Result` `main()`
+- [`examples/hashmap_and_tests.kr`](https://github.com/syedaakibhossain-prog/KRYPT/blob/main/examples/hashmap_and_tests.kr) — `HashMap[K, V]`, string helpers, and `@test` functions
+- [`examples/closures_and_hof.kr`](https://github.com/syedaakibhossain-prog/KRYPT/blob/main/examples/closures_and_hof.kr) — `fn(...)` types, capturing closures, `.map()`, `.filter()`, `.any()`, `.all()`
+- [`examples/dyn_traits.kr`](https://github.com/syedaakibhossain-prog/KRYPT/blob/main/examples/dyn_traits.kr) — `&dyn Trait` fat-pointer vtable dispatch and `Vec[&dyn Trait]`
+- [`examples/parallel_demo.kr`](https://github.com/syedaakibhossain-prog/KRYPT/blob/main/examples/parallel_demo.kr) — Structured concurrency with `parallel:`, `spawn`, `Channel[T]`, and `Mutex[T]`
+- [`examples/ml_training.kr`](https://github.com/syedaakibhossain-prog/KRYPT/blob/main/examples/ml_training.kr) — Built-in `Tensor`, reverse-mode autograd `Tape`, Adam/SGD training, and `std.ml.accuracy`
+- [`examples/modules_demo/`](https://github.com/syedaakibhossain-prog/KRYPT/tree/main/examples/modules_demo) — Multi-file `import` + `krypt.toml` project
 
 ### Compiler roadmap
 
-- **v0.4.1** tightened loop ownership checks, reference returns and ML input validation.
-- **v0.5.0** introduces file and node IDs, typed statements and control-flow graphs for return checking. The compiler still emits C99.
-- **v0.6.0** will focus on ownership across control-flow edges, reference origins and explicit cleanup.
+| Version | Scope |
+|---|---|
+| v0.4.1 | Stabilized loop moves, reference returns, cross-entropy and input validation. |
+| v0.5.0 | Added source tracking, typed statements and control flow for checking returns. |
+| v0.6.0 | Extended move analysis across loops and branches, tracked borrow origins and planned cleanup. |
+| v0.7.0 development | Bundled source packages, shared native signatures and the versioned C99 interface. |
+| v0.8.0 planned | Float32 tensors, lower autograd memory use, gradient checks, mini-batches, faster matrix multiplication, model serialization and inference. |
+| v0.9.0 planned | Diagnostics, editor tooling, compatibility tests, package management, benchmarks and the language specification. |
+| v1.0.0 goal | Defined language semantics, compatibility commitments and documented memory safety boundaries. |

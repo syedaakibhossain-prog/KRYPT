@@ -98,6 +98,17 @@ impl<'a> Codegen<'a> {
                 }
             }
             ExprKind::Binary { op, left, right } => {
+                if matches!(op, BinaryOp::And | BinaryOp::Or) {
+                    let result = self.emit_condition(left);
+                    let invert = if *op == BinaryOp::Or { "!" } else { "" };
+                    self.line(&format!("if ({}{}) {{", invert, result));
+                    self.indent += 1;
+                    let rhs = self.emit_condition(right);
+                    self.line(&format!("{} = {};", result, rhs));
+                    self.indent -= 1;
+                    self.line("}");
+                    return result;
+                }
                 let lty = self.expr_type(left);
                 let l_base = peel_ref_type(&lty);
                 if matches!(op, BinaryOp::Eq | BinaryOp::NotEq)
@@ -113,8 +124,8 @@ impl<'a> Codegen<'a> {
                 } else if matches!(op, BinaryOp::Eq | BinaryOp::NotEq)
                     && matches!(l_base, Type::Enum(_))
                 {
-                    let l = self.emit_expr(left);
-                    let r = self.emit_expr(right);
+                    let l = self.emit_expr_nomove(left);
+                    let r = self.emit_expr_nomove(right);
                     let rty = self.expr_type(right);
                     let l_acc = if matches!(lty, Type::Ref { .. }) {
                         "->"
@@ -208,7 +219,7 @@ impl<'a> Codegen<'a> {
                         if *err != Type::Unit {
                             self.line(&format!("{}.data.err = {}.data.err;", ret_tmp, tmp));
                         }
-                        self.emit_all_drops();
+                        self.emit_cleanup(Cleanup::Function);
                         self.line(&format!("return {};", ret_tmp));
                         self.indent -= 1;
                         self.line("}");
@@ -224,7 +235,7 @@ impl<'a> Codegen<'a> {
                         let ret_tmp = self.fresh_tmp("tryret");
                         self.line(&format!("{} {};", c_type(&self.current_return), ret_tmp));
                         self.line(&format!("{}.is_some = false;", ret_tmp));
-                        self.emit_all_drops();
+                        self.emit_cleanup(Cleanup::Function);
                         self.line(&format!("return {};", ret_tmp));
                         self.indent -= 1;
                         self.line("}");
@@ -439,6 +450,7 @@ impl<'a> Codegen<'a> {
                     }
                     return tmp;
                 }
+                CallTarget::Native(native) => return self.emit_native(native, args),
                 CallTarget::Builtin(bname) => {
                     return self.emit_builtin_call(full_expr, &bname, args);
                 }
@@ -590,6 +602,7 @@ impl<'a> Codegen<'a> {
                         all_args.join(", ")
                     );
                 }
+                CallTarget::Native(native) => return self.emit_native(native, args),
                 CallTarget::Builtin(bname) => {
                     return self.emit_builtin_method(full_expr, receiver, &bname, args);
                 }
@@ -597,6 +610,28 @@ impl<'a> Codegen<'a> {
             }
         }
         "((void)0)".to_string()
+    }
+
+    fn emit_native(&mut self, native: &crate::stdlib::Native, args: &[Expr]) -> String {
+        use crate::stdlib::{Implementation, Param};
+        match native.implementation {
+            Implementation::Stderr { newline } => self.emit_format_print("stderr", newline, args),
+            Implementation::Function(symbol, params) => {
+                debug_assert_eq!(args.len(), params.len());
+                let args: Vec<_> = args
+                    .iter()
+                    .zip(params)
+                    .map(|(arg, param)| match param {
+                        Param::Text => self.emit_str_like_arg(arg),
+                        Param::TensorRef => self.emit_tensor_ptr_arg(arg),
+                        Param::TensorMut | Param::Flag => self.emit_expr(arg),
+                        Param::Float => format!("(double)({})", self.emit_expr(arg)),
+                        Param::Int => format!("(int64_t)({})", self.emit_expr(arg)),
+                    })
+                    .collect();
+                format!("{}({})", symbol, args.join(", "))
+            }
+        }
     }
 
     pub(super) fn emit_builtin_method(
@@ -637,37 +672,8 @@ impl<'a> Codegen<'a> {
                 let ac = self.emit_expr(&args[0]);
                 return format!("krypt_new_{}({})", mname, ac);
             }
-            "std.fs.read_to_string" => {
-                let p = self.emit_str_like_arg(&args[0]);
-                return format!("krypt_fs_read_to_string({})", p);
-            }
-            "std.fs.write_file" => {
-                let p = self.emit_str_like_arg(&args[0]);
-                let c = self.emit_str_like_arg(&args[1]);
-                return format!("krypt_fs_write_file({}, {})", p, c);
-            }
-            "std.fs.exists" => {
-                let p = self.emit_str_like_arg(&args[0]);
-                return format!("krypt_fs_exists({})", p);
-            }
-            "std.io.read_line" => {
-                return "krypt_io_read_line()".to_string();
-            }
-            "std.io.eprintln" => {
-                return self.emit_format_print("stderr", true, args);
-            }
-            "std.io.eprint" => {
-                return self.emit_format_print("stderr", false, args);
-            }
-            "std.env.args" => {
-                return "krypt_env_args()".to_string();
-            }
-            "std.env.var" => {
-                let n = self.emit_str_like_arg(&args[0]);
-                return format!("krypt_env_var({})", n);
-            }
-            s if s.starts_with("Tensor.") || s == "Tape.new" || s.starts_with("std.ml.") => {
-                if let Some(c) = self.emit_ml_static_or_std(full_expr, bname, args) {
+            s if s.starts_with("Tensor.") || s == "Tape.new" => {
+                if let Some(c) = self.emit_ml_static(full_expr, bname, args) {
                     return c;
                 }
             }

@@ -147,7 +147,10 @@ impl Checker {
                                 f.span,
                             ));
                         }
-                        let key = if self.fns.contains_key(&f.name)
+                        // Dotted keys cannot be spelled by a local identifier.
+                        let key = if ns.starts_with("std.") {
+                            format!("{ns}.{}", f.name)
+                        } else if self.fns.contains_key(&f.name)
                             || self.generic_fns.contains_key(&f.name)
                         {
                             format!("_kr_mod_{}_{}", sanitize_c_ident(ns), f.name)
@@ -316,12 +319,16 @@ impl Checker {
                 Item::Import(imp) => {
                     if imp.path.first().map(|s| s.as_str()) == Some("std") {
                         match imp.path.get(1).map(|s| s.as_str()) {
-                            Some(m @ ("fs" | "io" | "env" | "ml")) if imp.path.len() == 2 => {
+                            Some(m) if imp.path.len() == 2 && crate::stdlib::known(m) => {
                                 if m == "ml" {
                                     self.needs_math = true;
                                     self.uses_ml = true;
                                 }
                                 self.std_modules.insert(m.to_string());
+                                self.std_imports
+                                    .entry(imp.span.id.file)
+                                    .or_default()
+                                    .insert(m.to_string());
                             }
                             _ => {
                                 return Err(Diagnostic::error(
@@ -575,7 +582,8 @@ impl Checker {
         let saved_self = std::mem::replace(&mut self.current_self_ty, self_ty.clone());
         let saved_ret = self.current_return.clone();
         let saved_scopes = std::mem::take(&mut self.scopes);
-        let saved_loop = std::mem::take(&mut self.loops);
+        let saved_moves = std::mem::take(&mut self.moves);
+        let saved_loop = std::mem::take(&mut self.loop_depth);
         let saved_unsafe = self.unsafe_depth;
 
         let mut params = Vec::new();
@@ -606,12 +614,19 @@ impl Checker {
             self.current_self_ty = saved_self;
             self.current_return = saved_ret;
             self.scopes = saved_scopes;
-            self.loops = saved_loop;
+            self.moves = saved_moves;
+            self.loop_depth = saved_loop;
             self.unsafe_depth = saved_unsafe;
             return Ok(sig);
         }
         self.mono_fn_set.insert(c_name.clone());
 
+        // Monomorphization can recurse from within a closure or spawn. Its
+        // body has its own capture boundary and cannot use the caller's region.
+        let saved_closures = std::mem::take(&mut self.closure_captures);
+        let saved_spawns = std::mem::take(&mut self.spawn_captures);
+        let saved_regions = std::mem::take(&mut self.parallel_scopes);
+        let saved_loans = std::mem::take(&mut self.parallel_borrows);
         self.current_return = ret.clone();
         self.unsafe_depth = if f.is_unsafe { 1 } else { 0 };
         self.push_scope();
@@ -632,10 +647,10 @@ impl Checker {
                 VarInfo {
                     ty: self_param_ty,
                     is_mut,
-                    state: OwnershipState::Owned,
+                    id: LocalId::default(),
                     shared_borrows: 0,
                     mut_borrowed: false,
-                    borrows_from: None,
+                    origin: Origin::Unknown,
                     has_captures: false,
                     is_borrowed_binding: false,
                 },
@@ -648,10 +663,10 @@ impl Checker {
                 VarInfo {
                     ty: ty.clone(),
                     is_mut: p.is_mut,
-                    state: OwnershipState::Owned,
+                    id: LocalId::default(),
                     shared_borrows: 0,
                     mut_borrowed: false,
-                    borrows_from: None,
+                    origin: Origin::Unknown,
                     has_captures: false,
                     is_borrowed_binding: false,
                 },
@@ -660,19 +675,26 @@ impl Checker {
 
         let saved_info = std::mem::take(&mut self.info);
 
-        self.check_block(&f.body)?;
+        let result = self.check_block(&f.body);
+        self.closure_captures = saved_closures;
+        self.spawn_captures = saved_spawns;
+        self.parallel_scopes = saved_regions;
+        self.parallel_borrows = saved_loans;
+        result?;
         self.pop_scope();
 
-        let fn_info = std::mem::replace(&mut self.info, saved_info);
+        let mut fn_info = std::mem::replace(&mut self.info, saved_info);
 
         let body = fn_info.lower(f.body.clone());
         let cfg = crate::cfg::ControlFlowGraph::build(&body);
+        self.moves.check(&cfg)?;
         if ret != Type::Unit && cfg.can_fall_through() {
             self.current_type_subst = saved_subst;
             self.current_self_ty = saved_self;
             self.current_return = saved_ret;
             self.scopes = saved_scopes;
-            self.loops = saved_loop;
+            self.moves = saved_moves;
+            self.loop_depth = saved_loop;
             self.unsafe_depth = saved_unsafe;
             return Err(Diagnostic::error(
                 format!(
@@ -683,6 +705,8 @@ impl Checker {
             ));
         }
 
+        fn_info.drops =
+            crate::drops::DropPlan::elaborate(&body, &fn_info, &self.structs, &self.enums);
         self.mono_fns.push(MonoFn {
             c_name,
             sig: sig.clone(),
@@ -698,7 +722,8 @@ impl Checker {
         self.current_self_ty = saved_self;
         self.current_return = saved_ret;
         self.scopes = saved_scopes;
-        self.loops = saved_loop;
+        self.moves = saved_moves;
+        self.loop_depth = saved_loop;
         self.unsafe_depth = saved_unsafe;
         Ok(sig)
     }

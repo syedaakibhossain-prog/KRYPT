@@ -1075,11 +1075,15 @@ def main():
 fn compile_and_run(test_name: &str, src: &str) -> std::process::Output {
     let c_code =
         compile_to_c(src).unwrap_or_else(|e| panic!("{}: compile failed: {}", test_name, e));
+    compile_c_and_run(test_name, &c_code)
+}
+
+fn compile_c_and_run(test_name: &str, c_code: &str) -> std::process::Output {
     let id = format!("{}_{}", std::process::id(), test_name);
     let c_path = std::env::temp_dir().join(format!("krypt_test_{}.c", id));
     let exe_suffix = if cfg!(windows) { ".exe" } else { "" };
     let exe_path = std::env::temp_dir().join(format!("krypt_test_{}{}", id, exe_suffix));
-    std::fs::write(&c_path, &c_code).expect("write temp c");
+    std::fs::write(&c_path, c_code).expect("write temp c");
     let mut gcc = std::process::Command::new("gcc");
     gcc.arg("-std=c99")
         .arg("-O2")
@@ -1091,6 +1095,15 @@ fn compile_and_run(test_name: &str, src: &str) -> std::process::Output {
         .arg("-lm");
     if !cfg!(windows) {
         gcc.arg("-pthread");
+    }
+    if std::env::var_os("KRYPT_SANITIZE").is_some() {
+        gcc.args([
+            "-O1",
+            "-g",
+            "-fno-omit-frame-pointer",
+            "-fsanitize=address,undefined",
+            "-fno-sanitize-recover=all",
+        ]);
     }
     let cc = gcc.output();
     let _ = std::fs::remove_file(&c_path);
@@ -1981,4 +1994,154 @@ def main():
             "{out:?}"
         );
     }
+}
+
+#[test]
+fn executes_nested_ownership_cleanup() {
+    let src = include_str!("fixtures/ownership_cleanup.kr");
+    let out = compile_and_run("nested_ownership", src);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "cleanup ok");
+}
+
+#[test]
+fn executes_bundled_source_functions_with_local_names_and_borrowed_vectors() {
+    let out = compile_and_run(
+        "std_source",
+        r#"
+import std.math
+import std.stats
+import std.stats
+
+def sum(values: &[f64]) -> f64:
+    return 99.0
+
+def main():
+    let mut xs: Vec[f64] = Vec.new()
+    assert(stats.sum(&xs) == 0.0, "stats.sum(&xs) == 0.0")
+    assert(stats.mean(&xs).unwrap_or(-1.0) == -1.0, "stats.mean(&xs).unwrap_or(-1.0) == -1.0")
+    assert(stats.variance(&xs).unwrap_or(-1.0) == -1.0, "stats.variance(&xs).unwrap_or(-1.0) == -1.0")
+    xs.push(2.0)
+    xs.push(4.0)
+    assert(sum(&xs) == 99.0, "sum(&xs) == 99.0")
+    assert(std.stats.sum(&xs) == 6.0, "std.stats.sum(&xs) == 6.0")
+    assert(stats.mean(&xs).unwrap_or(-1.0) == 3.0, "stats.mean(&xs).unwrap_or(-1.0) == 3.0")
+    assert(stats.variance(&xs).unwrap_or(-1.0) == 1.0, "stats.variance(&xs).unwrap_or(-1.0) == 1.0")
+    xs.push(9.0)
+    assert(xs.len() == 3, "xs.len() == 3")
+    assert(math.abs(-2.0) == 2.0, "math.abs(-2.0) == 2.0")
+    assert(std.math.clamp(3.0, 0.0, 1.0) == 1.0, "std.math.clamp(3.0, 0.0, 1.0) == 1.0")
+    assert(math.clamp(-2.0, 0.0, 1.0) == 0.0, "math.clamp(-2.0, 0.0, 1.0) == 0.0")
+    assert(math.lerp(2.0, 6.0, 0.25) == 3.0, "math.lerp(2.0, 6.0, 0.25) == 3.0")
+"#,
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn std_calls_require_imports_and_checked_arguments() {
+    for (import, expr, error) in [
+        ("", "std.math.abs(1.0)", "not imported"),
+        ("import std.math", "abs(1.0)", "unknown function"),
+        ("import std.math", "math.no_such_fn()", "has no function"),
+        ("import std.math", "math.abs(true)", "f64"),
+        ("import std.stats", "stats.mean()", "expects 1"),
+        ("import std.fs", "fs.write_file(\"x\")", "expects 2"),
+        ("import std.ml", "ml.load_csv(\"x\", 1)", "bool"),
+        ("import std.unknown", "1", "unknown standard library"),
+    ] {
+        let src = format!("{import}\ndef main():\n    let x = {expr}\n");
+        let err = check_source(&src).unwrap_err();
+        assert!(err.message.contains(error), "{expr}: {}", err.message);
+    }
+    let c = compile_to_c("def main():\n    return\n").unwrap();
+    assert!(!c.contains("krypt_std_") && !c.contains("KRYPT_RT_V1_VERSION"));
+}
+
+#[test]
+fn executes_native_fs_env_and_io_adapters() {
+    let path = std::env::temp_dir().join(format!("krypt_rt_{}.txt", std::process::id()));
+    let name = path.to_string_lossy().replace('\\', "/");
+    let src = r#"
+import std.fs
+import std.env
+import std.io
+
+def main() -> Result[(), str]:
+    let text = String.from("hello")
+    fs.write_file("PATH_HERE", &text)?
+    assert(fs.exists("PATH_HERE"), "fs.exists(PATH_HERE)")
+    let mut loaded = std.fs.read_to_string("PATH_HERE")?
+    loaded.push_str("!")
+    assert(loaded.as_str() == "hello!", "loaded.as_str() == hello!")
+    assert(text.len() == 5, "text.len() == 5")
+    let args = env.args()
+    assert(args.len() > 0, "args.len() > 0")
+    match env.var("KRYPT_TEST_MISSING_8D4B"):
+        case Some(value):
+            return Err("unexpected variable")
+        case None:
+            io.eprint("ok")
+    return Ok(())
+"#
+    .replace("PATH_HERE", &name);
+    let out = compile_and_run("native_adapters", &src);
+    let _ = std::fs::remove_file(path);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.stderr, b"ok");
+}
+
+#[test]
+fn native_v1_header_is_standalone_c99() {
+    let c = concat!(
+        include_str!("../runtime/krypt_rt_v1.h"),
+        r#"
+#include <assert.h>
+int main(void) {
+    assert(KRYPT_RT_V1_VERSION == 1);
+    FILE* f = fopen("STREAM_PATH", "w+b");
+    assert(f);
+    for (int i = 0; i < 512; ++i) fputc('x', f);
+    fputs("\r\n\nend", f);
+    rewind(f);
+    char* buf;
+    size_t n;
+    assert(!krypt_rt_v1_read_line(f, &buf, &n));
+    assert(n == 512 && buf[n] == '\0' && buf[511] == 'x');
+    krypt_rt_v1_free(buf);
+    assert(!krypt_rt_v1_read_line(f, &buf, &n));
+    assert(!n && !buf[0]);
+    krypt_rt_v1_free(buf);
+    assert(!krypt_rt_v1_read_line(f, &buf, &n));
+    assert(n == 3 && !strcmp(buf, "end"));
+    krypt_rt_v1_free(buf);
+    assert(krypt_rt_v1_read_line(f, &buf, &n) && !buf && !n);
+    fclose(f);
+    assert(krypt_rt_v1_read_file("", &buf, &n) && !buf && !n);
+    assert(krypt_rt_v1_write_file("", "a", 1));
+    return 0;
+}
+"#
+    );
+    let path = std::env::temp_dir().join(format!("krypt_stream_{}.bin", std::process::id()));
+    let c = c.replace("STREAM_PATH", &path.to_string_lossy().replace('\\', "/"));
+    let out = compile_c_and_run("rt_v1", &c);
+    let _ = std::fs::remove_file(path);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }

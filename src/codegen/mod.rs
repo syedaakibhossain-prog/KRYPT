@@ -3,6 +3,7 @@ use std::fmt::Write;
 
 use crate::ast::*;
 use crate::checker::{CheckedModule, FnTypeInfo, MonoFn};
+use crate::drops::Cleanup;
 use crate::types::{sanitize_c_ident, Type};
 
 mod expr;
@@ -40,7 +41,6 @@ struct Codegen<'a> {
     tmp_counter: usize,
     owned_scopes: Vec<Vec<OwnedLocal>>,
     var_scopes: Vec<HashMap<String, String>>,
-    loop_scope_depths: Vec<usize>,
     variant_to_enum: HashMap<String, String>,
     cur_info: Option<&'a FnTypeInfo>,
     current_return: Type,
@@ -55,7 +55,6 @@ impl<'a> Codegen<'a> {
             tmp_counter: 0,
             owned_scopes: Vec::new(),
             var_scopes: Vec::new(),
-            loop_scope_depths: Vec::new(),
             variant_to_enum: HashMap::new(),
             cur_info: None,
             current_return: Type::Unit,
@@ -141,7 +140,9 @@ impl<'a> Codegen<'a> {
 }
 
 fn c_fn_name(name: &str) -> String {
-    if name == "main" {
+    if name.starts_with("std.") {
+        format!("krypt_{}", name.replace('.', "_"))
+    } else if name == "main" {
         "krypt_main".to_string()
     } else {
         c_ident(name)

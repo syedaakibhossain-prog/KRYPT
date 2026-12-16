@@ -412,13 +412,13 @@ impl Checker {
         if let ExprKind::Field { object, field } = &receiver.kind {
             if let ExprKind::Var(root) = &object.kind {
                 if root == "std" && self.lookup_var("std").is_none() {
-                    return self.check_std_call(field, method, args, span);
+                    return self.check_std_call(field, method, args, expected, span);
                 }
             }
         }
         if let ExprKind::Var(mod_name) = &receiver.kind {
-            if self.std_modules.contains(mod_name) && self.lookup_var(mod_name).is_none() {
-                return self.check_std_call(mod_name, method, args, span);
+            if self.imported_std(span, mod_name) && self.lookup_var(mod_name).is_none() {
+                return self.check_std_call(mod_name, method, args, expected, span);
             }
         }
 
@@ -1760,20 +1760,28 @@ impl Checker {
         self.expect_type(key_ty, base, arg.span)
     }
 
-    pub(super) fn check_std_call(
+    fn imported_std(&self, span: Span, name: &str) -> bool {
+        self.std_imports
+            .get(&span.id.file)
+            .is_some_and(|imports| imports.contains(name))
+    }
+
+    fn check_std_call(
         &mut self,
         mod_name: &str,
         method: &str,
         args: &[Expr],
+        expected: Option<&Type>,
         span: Span,
     ) -> Result<Type, Diagnostic> {
-        if !matches!(mod_name, "fs" | "io" | "env" | "ml") {
+        use crate::stdlib::{self, Implementation, Param};
+        if !stdlib::known(mod_name) {
             return Err(Diagnostic::error(
                 format!("unknown standard module 'std.{}'", mod_name),
                 span,
             ));
         }
-        if !self.std_modules.contains(mod_name) {
+        if !self.imported_std(span, mod_name) {
             return Err(Diagnostic::error(
                 format!(
                     "standard module 'std.{}' is not imported; add 'import std.{}'",
@@ -1783,91 +1791,58 @@ impl Checker {
             ));
         }
 
-        let ret = match (mod_name, method) {
-            ("fs", "read_to_string") => {
-                if args.len() != 1 {
-                    return Err(Diagnostic::error(
-                        "std.fs.read_to_string(path) expects 1 argument",
-                        span,
-                    ));
-                }
-                self.check_str_like_arg(&args[0])?;
-                Type::Result(Box::new(Type::OwnedString), Box::new(Type::Str))
-            }
-            ("fs", "write_file") => {
-                if args.len() != 2 {
-                    return Err(Diagnostic::error(
-                        "std.fs.write_file(path, content) expects 2 arguments",
-                        span,
-                    ));
-                }
-                self.check_str_like_arg(&args[0])?;
-                self.check_str_like_arg(&args[1])?;
-                Type::Result(Box::new(Type::Unit), Box::new(Type::Str))
-            }
-            ("fs", "exists") => {
-                if args.len() != 1 {
-                    return Err(Diagnostic::error(
-                        "std.fs.exists(path) expects 1 argument",
-                        span,
-                    ));
-                }
-                self.check_str_like_arg(&args[0])?;
-                Type::Bool
-            }
-            ("io", "read_line") => {
-                if !args.is_empty() {
-                    return Err(Diagnostic::error(
-                        "std.io.read_line() expects 0 arguments",
-                        span,
-                    ));
-                }
-                Type::Result(Box::new(Type::OwnedString), Box::new(Type::Str))
-            }
-            ("io", "eprintln") => {
-                self.check_format_print_args("eprintln", args, true, span)?;
-                Type::Unit
-            }
-            ("io", "eprint") => {
-                self.check_format_print_args("eprint", args, false, span)?;
-                Type::Unit
-            }
-            ("env", "args") => {
-                if !args.is_empty() {
-                    return Err(Diagnostic::error(
-                        "std.env.args() expects 0 arguments",
-                        span,
-                    ));
-                }
-                Type::Vec(Box::new(Type::OwnedString))
-            }
-            ("env", "var") => {
-                if args.len() != 1 {
-                    return Err(Diagnostic::error(
-                        "std.env.var(name) expects 1 argument",
-                        span,
-                    ));
-                }
-                self.check_str_like_arg(&args[0])?;
-                Type::Option(Box::new(Type::OwnedString))
-            }
-            ("ml", _) => return self.check_std_ml_call(method, args, span),
-            _ => {
-                return Err(Diagnostic::error(
-                    format!(
-                        "standard module 'std.{}' has no function '{}'",
-                        mod_name, method
-                    ),
-                    span,
-                ));
-            }
-        };
+        if let Some(key) = self
+            .mod_fns
+            .get(&(format!("std.{mod_name}"), method.to_owned()))
+        {
+            let callee = Expr {
+                kind: ExprKind::Var(key.clone()),
+                span,
+            };
+            return self.check_call(&callee, args, expected, span);
+        }
 
+        let native = stdlib::native(mod_name, method).ok_or_else(|| {
+            Diagnostic::error(
+                format!("standard module 'std.{mod_name}' has no function '{method}'"),
+                span,
+            )
+        })?;
+        match native.implementation {
+            Implementation::Stderr { newline } => {
+                self.check_format_print_args(method, args, newline, span)?
+            }
+            Implementation::Function(_, params) => {
+                if args.len() != params.len() {
+                    return Err(Diagnostic::error(
+                        format!(
+                            "std.{mod_name}.{method} expects {} argument(s), got {}",
+                            params.len(),
+                            args.len()
+                        ),
+                        span,
+                    ));
+                }
+                for (arg, param) in args.iter().zip(params) {
+                    match param {
+                        Param::Text => self.check_str_like_arg(arg)?,
+                        Param::Flag => {
+                            let actual = self.check_expr(arg, Some(&Type::Bool))?;
+                            self.expect_type(&Type::Bool, &actual, arg.span)?;
+                        }
+                        Param::TensorRef => self.check_tensor_ref_arg(arg)?,
+                        Param::TensorMut => self.check_tensor_mut_arg(arg)?,
+                        Param::Float => self.check_f64_arg(arg)?,
+                        Param::Int => self.check_i64_arg(arg)?,
+                    }
+                }
+            }
+        }
+        let ret = (native.result)();
         self.register_generic_type(&ret);
-        self.info.call_targets.insert(
-            span.id,
-            CallTarget::Builtin(format!("std.{}.{}", mod_name, method)),
-        );
+        self.info
+            .call_targets
+            .insert(span.id, CallTarget::Native(native));
         Ok(ret)
     }
 }

@@ -27,7 +27,7 @@ Closure parameter and return types can often be omitted when passed directly to 
 
 - Closures capture outer **`Copy`** variables (`i64`, `f64`, `bool`, `str`, `&T`) by value on the stack with **zero heap allocation**.
 - Capturing non-`Copy` values (`String`, `Vec[T]`, `struct`) by move into a closure is disallowed at compile time (`cannot capture non-Copy variable`).
-- To guarantee stack safety without a garbage collector, closures that capture local variables cannot be `return`ed from their enclosing function.
+- A closure that captures locals cannot be returned. The checker also rejects assigning a capturing closure to storage that may outlive its environment. Keep the closure in a local binding or pass it directly to a higher-order function.
 
 ### Higher-Order Methods on `Vec[T]` & `&[T]`
 

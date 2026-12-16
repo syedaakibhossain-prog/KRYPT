@@ -34,6 +34,42 @@ pub enum Terminator {
     Fallthrough,
 }
 
+impl Terminator {
+    pub fn for_each_successor(&self, mut visit: impl FnMut(BlockId)) {
+        use Terminator::*;
+        match self {
+            Return(_) | Fallthrough => {}
+            Goto(next) => visit(*next),
+            Branch { yes, no, .. }
+            | Iterate {
+                body: yes,
+                done: no,
+                ..
+            } => {
+                visit(*yes);
+                visit(*no);
+            }
+            Match {
+                arms, unmatched, ..
+            } => {
+                for id in arms.iter().chain(unmatched) {
+                    visit(*id);
+                }
+            }
+        }
+    }
+
+    pub fn operand(&self) -> Option<NodeId> {
+        match self {
+            Self::Branch { condition, .. } => Some(*condition),
+            Self::Match { scrutinee, .. } => Some(*scrutinee),
+            Self::Return(id) => Some(*id),
+            // The iterator expression belongs to its preheader.
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ControlFlowGraph {
     blocks: Vec<BasicBlock>,
@@ -72,23 +108,12 @@ impl ControlFlowGraph {
             if std::mem::replace(&mut visited[id.0], true) {
                 continue;
             }
-            match &self.block(id).terminator {
-                Fallthrough => return true,
-                Return(_) => {}
-                Goto(next) => pending.push(*next),
-                Branch { yes, no, .. }
-                | Iterate {
-                    body: yes,
-                    done: no,
-                    ..
-                } => pending.extend([*yes, *no]),
-                Match {
-                    arms, unmatched, ..
-                } => {
-                    pending.extend(arms.iter().copied());
-                    pending.extend(unmatched.iter().copied());
-                }
+            if matches!(self.block(id).terminator, Fallthrough) {
+                return true;
             }
+            self.block(id)
+                .terminator
+                .for_each_successor(|next| pending.push(next));
         }
         false
     }

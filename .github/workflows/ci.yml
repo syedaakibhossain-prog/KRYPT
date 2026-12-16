@@ -27,6 +27,14 @@ jobs:
       - name: Run cargo test
         run: cargo test --verbose
 
+      - name: Check generated C ownership, concurrency and stdlib with ASan and UBSan
+        if: runner.os == 'Linux'
+        env:
+          KRYPT_SANITIZE: "1"
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: cargo test --locked --test compiler_tests -- executes_nested_ownership executes_loop_move executes_parallel executes_str_string native_v1_header executes_bundled_source --test-threads=1
+
       - name: Build and run Krypt examples (Unix with gcc)
         if: runner.os != 'Windows'
         run: |
@@ -35,6 +43,10 @@ jobs:
           cargo run -- run examples/shapes.kr
           cargo run -- run examples/v02_showcase.kr
           cargo run -- run examples/file_tool.kr
+          cargo run -- run examples/std_packages.kr
+          cargo run -- fmt --check examples/std_packages.kr
+          cargo run -- fmt --check stdlib/math.kr
+          cargo run -- fmt --check stdlib/stats.kr
           cargo run -- run examples/hashmap_and_tests.kr
           cargo run -- test examples/hashmap_and_tests.kr
           cargo run -- run examples/closures_and_hof.kr

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 use crate::span::{Diagnostic, Span};
 use crate::types::Type;
@@ -80,43 +80,34 @@ impl Checker {
         if is_mut {
             self.ensure_mut_receiver(inner, &target_ty.to_string(), span)?;
         }
-        let track_root = {
-            if let Some(info) = self.lookup_var(&name) {
-                !matches!(info.ty, Type::Ref { .. })
+        if let Some(v) = self.lookup_var_mut(&name) {
+            if is_mut {
+                if v.mut_borrowed || v.shared_borrows > 0 {
+                    return Err(Diagnostic::error(
+                        format!(
+                            "cannot borrow '{}' as mutable because it is already borrowed",
+                            name
+                        ),
+                        span,
+                    ));
+                }
+                v.mut_borrowed = true;
             } else {
-                false
-            }
-        };
-        if track_root {
-            if let Some(v) = self.lookup_var_mut(&name) {
-                if is_mut {
-                    if v.mut_borrowed || v.shared_borrows > 0 {
-                        return Err(Diagnostic::error(
-                            format!(
-                                "cannot borrow '{}' as mutable because it is already borrowed",
-                                name
-                            ),
-                            span,
-                        ));
-                    }
-                    v.mut_borrowed = true;
-                } else {
-                    if v.mut_borrowed {
-                        return Err(Diagnostic::error(
+                if v.mut_borrowed {
+                    return Err(Diagnostic::error(
                             format!("cannot borrow '{}' as immutable because it is also borrowed as mutable", name),
                             span,
                         ));
-                    }
-                    v.shared_borrows += 1;
                 }
-                *out_owner = Some((name, is_mut));
+                v.shared_borrows += 1;
             }
+            *out_owner = Some((name, is_mut));
         }
         Ok(target_ty)
     }
 
     pub(super) fn ensure_mut_receiver(
-        &self,
+        &mut self,
         receiver: &Expr,
         type_label: &str,
         span: Span,
@@ -202,7 +193,7 @@ impl Checker {
     }
 
     pub(super) fn ensure_mut_var(
-        &self,
+        &mut self,
         name: &str,
         type_label: &str,
         span: Span,
@@ -239,31 +230,14 @@ impl Checker {
         }
     }
 
-    pub(super) fn ensure_usable(&self, name: &str, span: Span) -> Result<(), Diagnostic> {
+    pub(super) fn ensure_usable(&mut self, name: &str, span: Span) -> Result<(), Diagnostic> {
         let info = self.lookup_var(name).ok_or_else(|| {
             Diagnostic::error(format!("cannot find variable '{}' in scope", name), span)
         })?;
-        match info.state {
-            OwnershipState::Owned => Ok(()),
-            OwnershipState::Moved(move_span) => Err(Diagnostic::error(
-                format!(
-                    "use of moved value '{}' (moved at line {})",
-                    name, move_span.line
-                ),
-                span,
-            )
-            .with_hint(format!(
-                "borrow with '&{}' or duplicate with '{}.clone()'",
-                name, name
-            ))),
-            OwnershipState::MaybeMoved(move_span) => Err(Diagnostic::error(
-                format!(
-                    "use of possibly moved value '{}' (moved in branch at line {})",
-                    name, move_span.line
-                ),
-                span,
-            )),
+        if !info.ty.is_copy() {
+            self.moves.read(info.id, span);
         }
+        Ok(())
     }
 
     pub(super) fn consume_var(&mut self, name: &str, span: Span) -> Result<Type, Diagnostic> {
@@ -292,9 +266,7 @@ impl Checker {
                     span,
                 ));
             }
-            if let Some(v) = self.lookup_var_mut(name) {
-                v.state = OwnershipState::Moved(span);
-            }
+            self.moves.consume(info.id, span);
         } else if info.mut_borrowed {
             return Err(Diagnostic::error(
                 format!("cannot read '{}' while it is mutably borrowed", name),
@@ -306,14 +278,7 @@ impl Checker {
         } else {
             SpawnCaptureKind::Move
         };
-        if let Err(e) = self.record_spawn_capture(name, &info.ty, depth, spawn_kind, span) {
-            if !info.ty.is_copy() {
-                if let Some(v) = self.lookup_var_mut(name) {
-                    v.state = info.state;
-                }
-            }
-            return Err(e);
-        }
+        self.record_spawn_capture(name, &info.ty, depth, spawn_kind, span)?;
         self.record_capture_if_outer(name, &info.ty, depth, span)?;
         Ok(info.ty)
     }
@@ -605,46 +570,6 @@ impl Checker {
         self.info.expr_types.insert(span.id, TypedNode { span, ty });
     }
 
-    pub(super) fn snapshot_states(&self) -> Vec<HashMap<String, OwnershipState>> {
-        self.scopes
-            .iter()
-            .map(|s| {
-                s.iter()
-                    .map(|(k, v)| (k.clone(), v.state.clone()))
-                    .collect()
-            })
-            .collect()
-    }
-
-    pub(super) fn restore_states(&mut self, snapshot: &[HashMap<String, OwnershipState>]) {
-        for (scope, snap) in self.scopes.iter_mut().zip(snapshot.iter()) {
-            for (k, st) in snap {
-                if let Some(var) = scope.get_mut(k) {
-                    var.state = st.clone();
-                }
-            }
-        }
-    }
-
-    pub(super) fn merge_states(&self, merged: &mut [HashMap<String, OwnershipState>]) {
-        for (scope, mscope) in self.scopes.iter().zip(merged.iter_mut()) {
-            for (k, v) in scope {
-                if let Some(mstate) = mscope.get_mut(k) {
-                    match (&*mstate, &v.state) {
-                        (OwnershipState::Owned, OwnershipState::Moved(sp))
-                        | (OwnershipState::Owned, OwnershipState::MaybeMoved(sp)) => {
-                            *mstate = OwnershipState::MaybeMoved(*sp);
-                        }
-                        (OwnershipState::Moved(sp), OwnershipState::Owned) => {
-                            *mstate = OwnershipState::MaybeMoved(*sp);
-                        }
-                        _ => {}
-                    }
-                }
-            }
-        }
-    }
-
     pub(super) fn record_capture_if_outer(
         &mut self,
         name: &str,
@@ -673,6 +598,12 @@ impl Checker {
     }
 
     pub(super) fn expr_has_captures(&self, expr: &Expr) -> bool {
+        // Calling a captured function does not make its scalar result a closure.
+        if self.info.expr_types.get(&expr.span.id).is_some_and(|n| {
+            n.ty.is_numeric() || matches!(n.ty, Type::Bool | Type::Unit | Type::OwnedString)
+        }) {
+            return false;
+        }
         match &expr.kind {
             ExprKind::Closure { .. } => {
                 if let Some(cname) = self.info.closure_ids.get(&expr.span.id) {
@@ -816,10 +747,10 @@ impl Checker {
                 VarInfo {
                     ty: pty.clone(),
                     is_mut: false,
-                    state: OwnershipState::Owned,
+                    id: LocalId::default(),
                     shared_borrows: 0,
                     mut_borrowed: false,
-                    borrows_from: None,
+                    origin: Origin::Unknown,
                     has_captures: false,
                     is_borrowed_binding: false,
                 },
@@ -911,17 +842,105 @@ impl Checker {
         }
     }
 
-    // A direct, immutable parameter binding lives in the function's outer
-    // scope. A local with the same name must never inherit this exemption.
-    pub(super) fn forwards_borrowed_parameter(&self, expr: &Expr) -> bool {
-        let name = match &expr.kind {
-            ExprKind::Var(name) => name.as_str(),
-            ExprKind::SelfVal => "self",
-            _ => return false,
-        };
-        self.lookup_var_with_depth(name).is_some_and(|(v, depth)| {
-            depth == 0 && !v.is_mut && matches!(v.ty, Type::Ref { .. } | Type::Slice(_))
-        })
+    // A borrow of the parameter's stack slot is different from forwarding
+    // the pointer stored in that slot. Track the original binding across aliases.
+    pub(super) fn borrow_origin(&self, expr: &Expr) -> Origin {
+        match &expr.kind {
+            ExprKind::Str(_) => Origin::Static,
+            ExprKind::Var(_) | ExprKind::SelfVal => Self::expr_root_var(expr)
+                .and_then(|name| self.lookup_var(name))
+                .map_or(Origin::Unknown, |v| v.origin),
+            ExprKind::Borrow { expr: inner, .. } => Self::expr_root_var(inner)
+                .and_then(|name| self.lookup_var(name))
+                .map_or(Origin::Unknown, |v| Origin::Local(v.id)),
+            ExprKind::MethodCall {
+                receiver, method, ..
+            } if matches!(method.as_str(), "as_str" | "as_slice" | "at") => {
+                let Some(root) = Self::expr_root_var(receiver).and_then(|n| self.lookup_var(n))
+                else {
+                    return Origin::Unknown;
+                };
+                if matches!(root.ty, Type::Ref { .. } | Type::Slice(_)) {
+                    root.origin
+                } else {
+                    Origin::Local(root.id)
+                }
+            }
+            _ => Origin::Unknown,
+        }
+    }
+
+    pub(super) fn retain_view(&mut self, value: &Expr) -> Result<(), Diagnostic> {
+        let mut loans = Vec::new();
+        match &value.kind {
+            ExprKind::MethodCall {
+                receiver, method, ..
+            } if matches!(method.as_str(), "as_str" | "as_slice" | "at") => {
+                loans.push((receiver.as_ref(), false));
+            }
+            ExprKind::Call { args, .. } | ExprKind::MethodCall { args, .. } => {
+                for arg in args {
+                    if let ExprKind::Borrow { expr, is_mut } = &arg.kind {
+                        loans.push((expr.as_ref(), *is_mut));
+                    }
+                }
+            }
+            _ => {}
+        }
+        for (root, exclusive) in loans {
+            let Some(name) = Self::expr_root_var(root) else {
+                return Err(Diagnostic::error(
+                    "cannot keep a reference to a temporary",
+                    root.span,
+                ));
+            };
+            let Some(v) = self.lookup_var_mut(name) else {
+                continue;
+            };
+            if v.mut_borrowed || (exclusive && v.shared_borrows != 0) {
+                return Err(Diagnostic::error(
+                    format!("cannot borrow '{}' while already borrowed", name),
+                    root.span,
+                ));
+            }
+            if exclusive {
+                v.mut_borrowed = true;
+            } else {
+                v.shared_borrows += 1;
+            }
+            self.retain_loan(name, exclusive);
+        }
+        Ok(())
+    }
+
+    // Direct argument loans last until the call. The second read also
+    // catches a subsequent argument moving an earlier borrow's owner.
+    pub(super) fn check_argument_loans(&mut self, args: &[Expr]) -> Result<(), Diagnostic> {
+        if args.len() < 2 {
+            return Ok(());
+        }
+        let mut roots = BTreeMap::new();
+        for arg in args {
+            let ExprKind::Borrow { expr, is_mut } = &arg.kind else {
+                continue;
+            };
+            let Some(root) = Self::expr_root_var(expr) else {
+                continue;
+            };
+            if let Some(previous) = roots.insert(root, *is_mut) {
+                if previous || *is_mut {
+                    return Err(Diagnostic::error(
+                        format!(
+                            "cannot borrow '{}' twice in one call with a mutable borrow",
+                            root
+                        ),
+                        arg.span,
+                    ));
+                }
+            }
+            self.ensure_usable(root, arg.span)?;
+        }
+        Ok(())
     }
 
     pub(super) fn contains_borrowed_refs(ty: &Type) -> bool {
@@ -1065,21 +1084,27 @@ impl Checker {
         requested_kind: SpawnCaptureKind,
         span: Span,
     ) -> Result<(), Diagnostic> {
-        let Some(&(par_depth, spawn_depth, _)) = self
-            .spawn_captures
-            .last()
-            .map(|x| (&x.0, &x.1, ()))
-            .as_ref()
-            .map(|_| self.spawn_captures.last().unwrap())
-        else {
+        let Some(&(par_depth, spawn_depth, _)) = self.spawn_captures.last() else {
             return Ok(());
         };
+        if self.lookup_var(name).is_some_and(|v| v.has_captures) {
+            return Err(Diagnostic::error(
+                "cannot send a capturing closure to a spawned task",
+                span,
+            ));
+        }
         if var_depth >= spawn_depth {
             return Ok(());
         }
+        if var_depth >= par_depth && matches!(ty, Type::Slice(_) | Type::Str) {
+            return Err(Diagnostic::error(
+                "borrowed view captured by spawn must outlive the parallel block",
+                span,
+            ));
+        }
 
         let final_kind = if requested_kind == SpawnCaptureKind::MutRef {
-            if var_depth > par_depth {
+            if var_depth >= par_depth {
                 return Err(Diagnostic::error(
                     format!(
                         "variable '{}' mutably borrowed by 'spawn' must be declared outside the 'parallel:' block",
@@ -1121,7 +1146,7 @@ impl Checker {
                 inner,
             } = ty
             {
-                if var_depth > par_depth {
+                if var_depth >= par_depth {
                     return Err(Diagnostic::error(
                         format!(
                             "reference '{}' captured by 'spawn' may not outlive 'parallel:'",
@@ -1165,7 +1190,7 @@ impl Checker {
                     SpawnCaptureKind::Move
                 }
                 SpawnCaptureKind::SharedRef => {
-                    if var_depth > par_depth {
+                    if var_depth >= par_depth {
                         return Err(Diagnostic::error(
                             format!(
                                 "variable '{}' borrowed by 'spawn' must be declared outside the 'parallel:' block",
@@ -1197,7 +1222,7 @@ impl Checker {
                     SpawnCaptureKind::SharedRef
                 }
                 SpawnCaptureKind::MutRef => {
-                    if var_depth > par_depth {
+                    if var_depth >= par_depth {
                         return Err(Diagnostic::error(
                             format!(
                                 "variable '{}' mutably borrowed by 'spawn' must be declared outside the 'parallel:' block",
@@ -1257,7 +1282,7 @@ impl Checker {
         if depth >= spawn_depth || ty.is_copy() {
             return Ok(());
         }
-        if depth > par_depth {
+        if depth >= par_depth {
             return Err(Diagnostic::error(
                 format!(
                     "variable '{}' mutably borrowed by 'spawn' must be declared outside the 'parallel:' block",
@@ -1328,11 +1353,11 @@ impl Checker {
             .push((par_depth, spawn_depth, BTreeMap::new()));
         self.push_scope();
 
-        let saved_loop = std::mem::take(&mut self.loops);
+        let saved_loop = std::mem::take(&mut self.loop_depth);
         let saved_info = std::mem::take(&mut self.info);
 
         let res_ty = self.check_expr(inner, None);
-        self.loops = saved_loop;
+        self.loop_depth = saved_loop;
 
         let spawn_info = std::mem::replace(&mut self.info, saved_info);
 
@@ -1340,7 +1365,11 @@ impl Checker {
         let (_, _, caps_map) = self.spawn_captures.pop().unwrap();
 
         let res_ty = res_ty?;
-        if Self::contains_join_handle(&res_ty) || Self::contains_borrowed_refs(&res_ty) {
+        if Self::contains_join_handle(&res_ty)
+            || Self::contains_borrowed_refs(&res_ty)
+            || self.stores_reference(&res_ty, &mut BTreeSet::new())
+            || res_ty == Type::Str
+        {
             return Err(Diagnostic::error(
                 format!(
                     "spawned task return type '{}' cannot contain JoinHandle or borrowed references",

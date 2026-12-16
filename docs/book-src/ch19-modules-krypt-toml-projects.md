@@ -2,17 +2,14 @@
 
 ### Organizing Multi-File Code (`import`)
 
-Split larger programs across multiple `.kr` files and load them using `import`:
+The following layout illustrates a project with two local modules.
 
-```text
-my_app/
-├── krypt.toml
-└── src/
-    ├── main.kr
-    ├── math.kr
-    └── utils/
-        └── mod.kr
-```
+| Path | Purpose |
+|---|---|
+| `my_app/krypt.toml` | Project manifest |
+| `my_app/src/main.kr` | Program entry point |
+| `my_app/src/math.kr` | A local module imported as `math` |
+| `my_app/src/utils/mod.kr` | A directory module imported as `utils` |
 
 `import` resolves modules relative to the current file's directory or the entry directory, searching `<segment>.kr` or `<segment>/mod.kr`. The last segment of the import path acts as the namespace prefix when calling functions:
 
@@ -25,7 +22,6 @@ def add(a: i64, b: i64) -> i64:
 ```krypt
 # src/main.kr
 import math
-import utils   # Resolves src/utils/mod.kr
 
 def main():
     println("sum = {}", math.add(10, 32))
@@ -41,7 +37,7 @@ cd my_app
 kryptc run
 ```
 
-Generated `krypt.toml`:
+The generated `krypt.toml` has empty build settings. Add libraries and compiler flags here when a project needs them.
 
 ```toml
 [package]
@@ -50,8 +46,8 @@ version = "0.1.0"
 entry = "src/main.kr"
 
 [build]
-libs = ["m"]
-cc_flags = ["-O2"]
+libs = []
+cc_flags = []
 ```
 
-Inside any directory (or subdirectory) containing `krypt.toml`, you can run `kryptc check`, `kryptc build`, `kryptc run`, `kryptc test`, and `kryptc fmt` with no file argument—`kryptc` automatically finds your manifest and entry point.
+Run `kryptc check`, `kryptc build`, `kryptc run` or `kryptc test` from the project directory to use the manifest entry point. Use `kryptc fmt` to format the project.

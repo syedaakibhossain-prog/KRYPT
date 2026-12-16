@@ -1,6 +1,7 @@
 # 12. Ownership, Borrowing & Memory Management
 
-Understanding Chapter 12 is the key to mastering Krypt. Every compile-time memory safety check comes down to **three simple rules**:
+Use three rules to decide when a value can be read, changed or passed to another function.
+
 
 1. **Every owned value has one owner.** Assigning or passing a non-`Copy` value moves ownership to the new binding, and the old binding can no longer be used.
 2. **You can have either many immutable readers (`&T`) OR one mutable writer (`&mut T`), never both at the same time.**
@@ -8,9 +9,9 @@ Understanding Chapter 12 is the key to mastering Krypt. Every compile-time memor
 
 ### 1. Move Semantics vs `Copy`
 
-Primitive numbers, `bool`, `str`, `&T`, and raw pointers are **`Copy`**. Assigning `let y = x` copies the bits, leaving `x` valid.
+Numbers, `bool`, `str`, shared references, slices, raw pointers and `Var` handles are `Copy`. Assigning `let y = x` leaves `x` usable. Copying a view still borrows the same storage. `Option[T]` is `Copy` when `T` is `Copy`. `Result[T, E]` requires both payload types to be `Copy`.
 
-Owned heap types (`String`, `Vec[T]`, `Box[T]`, `HashMap[K, V]`), `struct`s, `enum`s, and `&mut T` **Move** on assignment or by-value function call:
+Owned containers, `String`, `Tensor`, `Tape`, user-defined structs and enums, and `&mut T` move when assigned or passed by value.
 
 ```krypt
 # BROKEN: 's' is moved into 'consume', then used afterward
@@ -106,18 +107,34 @@ Krypt enforces two strict rules on struct fields:
 - **No moving non-`Copy` fields out by value**: Writing `return user.name` or `let s = user.name` fails with `cannot move non-Copy field 'name' out of struct 'User'`. Use `user.name.clone()` or borrow with `&user.name` / `.as_str()`.
 - **Mutability propagates from the root**: Calling a mutable method like `user.name.push_str("!")` (or taking `&mut user.name`) is allowed only when `user` is `&mut User` or an unborrowed `let mut user`—attempting it through `user: &User` or an immutable `let user` is rejected at compile time.
 
-### 4. Branch-Aware Move Checking (`MaybeMoved`)
+### 4. Moves in branches and loops
 
-If a value is moved inside only one arm of an `if`/`else`, Krypt tracks it as `MaybeMoved` after the `if` and refuses to read or move it again unless both branches leave it owned (or you reassign a `let mut` variable):
+A binding must be available on every path that reaches its next use. If one branch consumes a string and the other keeps it, a later read fails. A branch that returns immediately has no path to the later read.
+
+A loop can reach the same call twice. In this example, the first iteration consumes `message`. The second iteration needs a fresh value. Assign the replacement before `continue` so every path back to the call restores ownership.
 
 ```krypt
-let s = String.from("data")
-if cond:
-    consume(s)
-# println("{}", s)  # ERROR: 's' may have been moved
+def consume(message: String):
+    println("{}", message)
+
+def main():
+    let mut message = String.from("first")
+    for i in 0..2:
+        consume(message)
+        message = String.from("next")
+        if i == 0:
+            continue
+    println("remaining = {}", message)
 ```
 
-At each `continue` and at the end of an iteration, any outer value owned on entry must be available again. Reassign a moved mutable binding before the next iteration. A move followed by `break` can leave the value unavailable after the loop. A loop might run zero times, so assignment inside a loop alone cannot restore a value moved before the loop.
+This prints `first`, `next` and `remaining = next`. Remove the assignment to reproduce the move error. If `consume` only needs to inspect the text, accept `&String` and call `consume(&message)` instead.
+
+| Path | Ownership consequence |
+|---|---|
+| Fallthrough or `continue` | The next iteration sees the current move state. |
+| `break` | A move before the break reaches code after the loop. |
+| Zero iterations | A replacement inside the body alone cannot restore a value moved before the loop. |
+| `return` or failed `?` | The function exits and drops its remaining owned values. |
 
 ### 5. Returning references
 
@@ -126,15 +143,23 @@ A function cannot return a reference to its local stack storage. For example, th
 ```krypt
 def bad_ref() -> &i64:
     let x = 42
-    return &x   # ERROR: cannot return a reference to a local variable
+    return &x   # ERROR: cannot return a reference that may borrow a local variable
 ```
 
 Instead, return the owned value directly (`def good() -> i64: return 42`).
 
-In v0.4.1 the checker conservatively rejects returns of references, slices and aggregates that store them when it cannot prove their origin. You can forward an immutable parameter binding of reference or slice type directly. Assigning that parameter to a local alias and returning the alias can still be rejected. The checker also permits a literal `None` for an optional reference.
+A shared reference or slice passed by the caller can be forwarded through local aliases. A borrow of a local value still expires on return. For example, `let view = name.as_str()` cannot be returned when `name` is a local owned string. When the checker cannot establish a return origin, it may reject the program. Use an owned value for such results.
+
+```krypt
+def forward(x: &i64) -> &i64:
+    let alias = x
+    return alias
+```
+
+Borrowing a vector through `.at()` or `.as_slice()` keeps it borrowed in the binding's scope. Shadowing a reference does not release that scope's loan. This protects aliases that still refer to the original value.
 
 A slice declared with `let view: &[i64] = &xs` keeps `xs` borrowed until the binding leaves scope. Use a nested block when you need to modify the vector afterward.
 
 ### 6. Deterministic RAII Drop
 
-When any block exits (normally, or via `return`, `break`, `continue`, or `?`), Krypt emits `drop` calls in reverse declaration order for all still-owned variables (`String`, `Vec[T]`, `Box[T]`, `HashMap[K, V]`, and structs/enums containing them). Variables that were moved earlier are automatically skipped using compile-time ownership flags.
+When any block exits (normally, or via `return`, `break`, `continue`, or `?`), Krypt emits `drop` calls in reverse declaration order for all still-owned variables (`String`, `Vec[T]`, `Box[T]`, `HashMap[K, V]`, and structs/enums containing them). Generated C uses live flags to skip bindings whose values have moved. An immediate process exit after a runtime panic can bypass normal scope cleanup.

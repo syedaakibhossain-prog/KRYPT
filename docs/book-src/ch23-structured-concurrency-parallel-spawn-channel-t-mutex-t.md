@@ -1,6 +1,6 @@
 # 23. Structured Concurrency (`parallel:`, `spawn`, `Channel[T]`, `Mutex[T]`)
 
-Krypt provides **scoped, race-free parallelism** built right into the borrow checker—no runtime garbage collector and no detached dangling threads.
+Krypt groups spawned tasks in a `parallel:` block. The checker tracks borrowed captures and restricts which values may cross thread boundaries. Code using raw pointers or foreign functions must also follow the synchronization rules of that code.
 
 ### Scoped `parallel:` Blocks & `spawn`
 
@@ -31,6 +31,7 @@ def main():
 
 - **Mandatory Join Guarantee**: Any `JoinHandle[T]` not explicitly consumed by `.join()` is **automatically joined and freed** before the `parallel:` block (or inner scope) exits—even on early `return` or `?`.
 - **Non-Escaping Handles**: `JoinHandle[T]` cannot be returned out of a function, assigned to variables declared outside `parallel:`, pushed into an outer `Vec`, or sent into another `spawn`.
+- Declare borrowed inputs outside `parallel:`. A spawned task cannot borrow a binding created inside that region, even if the task is joined immediately.
 - **Persistent Borrow Locking**: Variables captured by `&` or `&mut` in a `spawn` stay borrowed for the entire `parallel:` region so sibling threads and the parent block obey shared-XOR-mutable exclusivity.
 
 ### Thread Safety Rules (`Send` / `Sync`)

@@ -39,9 +39,9 @@ kryptc emit-c hello.kr
 
 Every executable program must define a `main` function taking zero parameters. It may return:
 
-1. **`()`** (unit — simply omit `-> Type`; exits with code `0`)
+1. **`()`** is the default. A normal return exits with code `0`.
 2. **`i32` or `i64`** (used directly as the process exit status)
-3. **`Result[(), str]`, `Result[(), String]`, `Result[i32/i64, str/String]`** — on `Ok(...)` exits with `0` (or the integer code); on `Err(msg)` prints `Error: <msg>` to `stderr` and exits with `1`
+3. **`Result[T, E]`** accepts `()`, `i32` or `i64` for `T` and `str` or `String` for `E`. An `Ok` result uses the success value as above. An `Err` prints the message to standard error and exits with code `1`.
 
 ```krypt
 def main() -> i64:

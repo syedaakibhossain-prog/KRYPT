@@ -1,10 +1,8 @@
-# The Krypt Programming Language — Official Documentation (v0.5.0)
+# The Krypt Programming Language (v0.7.0 development)
 
-Welcome to **Krypt** (`.kr`) — a statically typed, compiled systems programming language that pairs **Python's clean, indentation-based syntax** with **Rust's ownership, simplified borrowing, algebraic data types, traits, and zero-garbage-collector memory safety**.
+Krypt uses indentation, static types and ownership to compile `.kr` programs to native executables through C99. This guide describes the compiler in this checkout. Run `kryptc --version` before trying a newer feature with an installed binary.
 
-Whether you are coming from Python and want native speed and compile-time safety without curly-brace noise, or coming from C/Rust and want concise syntax that compiles cleanly through ISO C99, this guide walks you through everything from your first `"Hello, Krypt!"` to `unsafe` C FFI, `dyn Trait` dispatch, and multi-file packages.
-
----
+Start with chapters 2 and 3 for installation and a first program. If you are upgrading an existing project, see chapter 12 for ownership across loops, chapter 20 for per-file imports and chapter 24 for training and classification.
 
 ## Table of Contents
 
@@ -27,7 +25,7 @@ Whether you are coming from Python and want native speed and compile-time safety
 17. [Traits, Generics & Dynamic Dispatch (`dyn Trait`)](#17-traits-generics--dynamic-dispatch-dyn-trait)
 18. [Low-Level Systems & C FFI (`unsafe`, Raw Pointers, `extern "C"`)](#18-low-level-systems--c-ffi-unsafe-raw-pointers-extern-c)
 19. [Modules & `krypt.toml` Projects](#19-modules--krypttoml-projects)
-20. [Core Standard Library (`std.fs`, `std.io`, `std.env`) & `?` Operator](#20-core-standard-library-stdfs-stdio-stdenv---operator)
+20. [Standard Library and Error Propagation](#20-standard-library-and-error-propagation)
 21. [Closures, Function Types & Higher-Order Methods](#21-closures-function-types--higher-order-methods)
 22. [Tooling (`kryptc fmt` & `kryptc lsp`), Examples & Roadmap](#22-tooling-kryptc-fmt--kryptc-lsp-examples--roadmap)
 23. [Structured Concurrency (`parallel:`, `spawn`, `Channel[T]`, `Mutex[T]`)](#23-structured-concurrency-parallel-spawn-channelt-mutext)
@@ -37,29 +35,24 @@ Whether you are coming from Python and want native speed and compile-time safety
 
 ## 1. How Krypt Works
 
-Krypt is an **Ahead-of-Time (AOT)** compiled systems language. Unlike Python, there is no interpreter or runtime garbage collector; unlike C, memory ownership, move semantics, and reference aliasing are verified **at compile time** before any machine code is generated.
+The compiler reads the entry file, follows its imports and checks each concrete function. Use `kryptc check` for fast feedback, `kryptc emit-c` to inspect the generated code, and `kryptc run` to execute a program.
 
-### Compilation Pipeline
+### Compilation pipeline
 
-```text
-  source.kr  (+ imported .kr modules)
-     │
-     ▼
-  1. Lexer          Converts indentation into INDENT / DEDENT tokens (rejects tabs)
-     │
-     ▼
-  2. Parser         Builds a strongly-typed Abstract Syntax Tree (AST)
-     │
-     ▼
-  3. Type & Borrow  Infers types, checks Move semantics, & / &mut aliasing, traits,
-     Checker        generics, and unsafe boundaries
-     │
-     ▼
-  4. C99 Codegen    Lowers AST into readable ISO C99 + deterministic RAII drops
-     │
-     ▼
-  5. GCC Backend    Compiles C99 (-std=c99 -O2) into a native binary
-```
+| Stage | What the compiler does | Implementation |
+|---|---|---|
+| Load and parse | Assigns each source snapshot a file ID, tokenizes indentation, builds an abstract syntax tree and resolves imports. Each syntax node has a file-local identity. | `source.rs`, `loader.rs`, `lexer.rs`, `parser.rs` |
+| Resolve and type-check | Collects definitions, resolves calls, specializes generics and checks types, borrows and captures. The checker records types and call targets for each concrete function. | `checker/`, `stdlib.rs` |
+| Analyze control flow | Builds a typed high-level representation (HIR) and a control-flow graph. The graph tracks return coverage and moves through branches, loop back edges, `break` and `continue`. | `hir.rs`, `cfg.rs`, `checker/moves.rs` |
+| Plan cleanup | Determines which owned locals need cleanup at each exit. Live flags distinguish values still owned from values already moved. | `drops.rs` |
+| Emit C99 | Uses the checked program, specialized functions and cleanup plan to generate one C file. It embeds the required runtime fragments and adapters for concrete types. | `codegen/` and `runtime/` |
+| Build and execute | Invokes GCC for `build`, `run` and `test`. On non-Windows targets the driver adds `-lm` or `-pthread` when needed. | `main.rs` |
+
+The source and node IDs belong to one compilation. The compiler rebuilds them when it parses a new snapshot. Diagnostics for imported code use that file's source. Editor diagnostics can point to the import in the open buffer and include the dependency location.
+
+### Where standard-library code runs
+
+`import std.stats` loads the bundled `stdlib/stats.kr` once. Its functions go through ordinary type and ownership checking. Native calls such as `std.fs.read_to_string` use a shared signature table in `src/stdlib.rs`. The C backend converts native results to Krypt types. The generated program needs no separate installation of the `stdlib/` or `runtime/` directories.
 
 ### Krypt Compared to Python, Rust, and C
 
@@ -72,15 +65,17 @@ Krypt is an **Ahead-of-Time (AOT)** compiled systems language. Unlike Python, th
 | Generics Syntax | `list[int]` | Macros / `void*` | `Vec<T>` | **`Vec[T]` (square brackets)** |
 | Backend | Bytecode VM | Machine code | LLVM | **ISO C99 + `gcc` (native binary)** |
 
-### Key Architectural Guarantees
+### Memory management and its limits
 
-- **Zero Garbage Collector**: Heap values (`String`, `Vec[T]`, `Box[T]`, `HashMap[K, V]`) are freed deterministically when their owning variable leaves scope. The compiler tracks move state and emits automatic cleanup code.
-- **Compile-Time Memory Safety**: Use-after-move, mutating while borrowed, multiple simultaneous `&mut` borrows, and returning references to local stack variables are all caught by `kryptc` before compilation finishes.
-- **Inspectable Output**: Because `kryptc` lowers Krypt to standard C99, you can run `kryptc emit-c file.kr` at any time to see the exact C structs, vtables, and `drop` logic generated for your program.
+The compiler inserts cleanup for owned values as scopes exit. It checks moves across reachable statement paths and tracks lexical borrows. It can reject a borrowed result when it cannot prove where the reference came from. Raw pointer operations and foreign calls still require the programmer to uphold their contracts. Checks such as index bounds and tensor shape compatibility run in the generated program.
 
 ---
 
 ## 2. Installation & CLI Usage
+
+### Choose a compiler version
+
+For the exact behavior in this guide, run `cargo run --locked -- --version` from this checkout. Replace `kryptc` in any command below with `cargo run --locked --` to use that compiler without changing your installation. The release downloads may contain an earlier version.
 
 ### Prerequisites
 
@@ -112,7 +107,7 @@ kryptc --version
 
 ### Option B: Manual Archive Download (No Rust Required)
 
-Download the prebuilt archive for your platform from [GitHub Releases (`v0.3.6`)](https://github.com/syedaakibhossain-prog/KRYPT/releases/tag/v0.3.6):
+Download the prebuilt archive for your platform from [GitHub Releases](https://github.com/syedaakibhossain-prog/KRYPT/releases):
 
 | Platform | Archive |
 |----------|---------|
@@ -137,19 +132,14 @@ kryptc.exe --help
 
 ### Option C: Install from Source with Cargo
 
-If you have the Rust toolchain (`cargo` + `rustc`) installed:
+From the root of the checkout you want to install, use Cargo and the checked-in lockfile.
 
 ```bash
-# Install directly from GitHub
-cargo install --git https://github.com/syedaakibhossain-prog/KRYPT.git --tag v0.3.6
-
-# Or clone and install locally
-git clone https://github.com/syedaakibhossain-prog/KRYPT.git
-cd KRYPT
-cargo install --path .
+cargo install --locked --path .
+kryptc --version
 ```
 
-To upgrade an existing Cargo installation later, re-run the same command with `--force` (or pull and `cargo install --path . --force`).
+Rebuild the compiler after changing a bundled package or a runtime header. Their contents are embedded when Cargo builds `kryptc`.
 
 ### CLI Commands Reference
 
@@ -217,9 +207,9 @@ kryptc emit-c hello.kr
 
 Every executable program must define a `main` function taking zero parameters. It may return:
 
-1. **`()`** (unit — simply omit `-> Type`; exits with code `0`)
+1. **`()`** is the default. A normal return exits with code `0`.
 2. **`i32` or `i64`** (used directly as the process exit status)
-3. **`Result[(), str]`, `Result[(), String]`, `Result[i32/i64, str/String]`** — on `Ok(...)` exits with `0` (or the integer code); on `Err(msg)` prints `Error: <msg>` to `stderr` and exits with `1`
+3. **`Result[T, E]`** accepts `()`, `i32` or `i64` for `T` and `str` or `String` for `E`. An `Ok` result uses the success value as above. An `Err` prints the message to standard error and exits with code `1`.
 
 ```krypt
 def main() -> i64:
@@ -629,7 +619,8 @@ For quick branching or Copy fallbacks without a full `match`:
 
 ## 12. Ownership, Borrowing & Memory Management
 
-Understanding Chapter 12 is the key to mastering Krypt. Every compile-time memory safety check comes down to **three simple rules**:
+Use three rules to decide when a value can be read, changed or passed to another function.
+
 
 1. **Every owned value has one owner.** Assigning or passing a non-`Copy` value moves ownership to the new binding, and the old binding can no longer be used.
 2. **You can have either many immutable readers (`&T`) OR one mutable writer (`&mut T`), never both at the same time.**
@@ -637,9 +628,9 @@ Understanding Chapter 12 is the key to mastering Krypt. Every compile-time memor
 
 ### 1. Move Semantics vs `Copy`
 
-Primitive numbers, `bool`, `str`, `&T`, and raw pointers are **`Copy`**. Assigning `let y = x` copies the bits, leaving `x` valid.
+Numbers, `bool`, `str`, shared references, slices, raw pointers and `Var` handles are `Copy`. Assigning `let y = x` leaves `x` usable. Copying a view still borrows the same storage. `Option[T]` is `Copy` when `T` is `Copy`. `Result[T, E]` requires both payload types to be `Copy`.
 
-Owned heap types (`String`, `Vec[T]`, `Box[T]`, `HashMap[K, V]`), `struct`s, `enum`s, and `&mut T` **Move** on assignment or by-value function call:
+Owned containers, `String`, `Tensor`, `Tape`, user-defined structs and enums, and `&mut T` move when assigned or passed by value.
 
 ```krypt
 # BROKEN: 's' is moved into 'consume', then used afterward
@@ -735,18 +726,34 @@ Krypt enforces two strict rules on struct fields:
 - **No moving non-`Copy` fields out by value**: Writing `return user.name` or `let s = user.name` fails with `cannot move non-Copy field 'name' out of struct 'User'`. Use `user.name.clone()` or borrow with `&user.name` / `.as_str()`.
 - **Mutability propagates from the root**: Calling a mutable method like `user.name.push_str("!")` (or taking `&mut user.name`) is allowed only when `user` is `&mut User` or an unborrowed `let mut user`—attempting it through `user: &User` or an immutable `let user` is rejected at compile time.
 
-### 4. Branch-Aware Move Checking (`MaybeMoved`)
+### 4. Moves in branches and loops
 
-If a value is moved inside only one arm of an `if`/`else`, Krypt tracks it as `MaybeMoved` after the `if` and refuses to read or move it again unless both branches leave it owned (or you reassign a `let mut` variable):
+A binding must be available on every path that reaches its next use. If one branch consumes a string and the other keeps it, a later read fails. A branch that returns immediately has no path to the later read.
+
+A loop can reach the same call twice. In this example, the first iteration consumes `message`. The second iteration needs a fresh value. Assign the replacement before `continue` so every path back to the call restores ownership.
 
 ```krypt
-let s = String.from("data")
-if cond:
-    consume(s)
-# println("{}", s)  # ERROR: 's' may have been moved
+def consume(message: String):
+    println("{}", message)
+
+def main():
+    let mut message = String.from("first")
+    for i in 0..2:
+        consume(message)
+        message = String.from("next")
+        if i == 0:
+            continue
+    println("remaining = {}", message)
 ```
 
-At each `continue` and at the end of an iteration, any outer value owned on entry must be available again. Reassign a moved mutable binding before the next iteration. A move followed by `break` can leave the value unavailable after the loop. A loop might run zero times, so assignment inside a loop alone cannot restore a value moved before the loop.
+This prints `first`, `next` and `remaining = next`. Remove the assignment to reproduce the move error. If `consume` only needs to inspect the text, accept `&String` and call `consume(&message)` instead.
+
+| Path | Ownership consequence |
+|---|---|
+| Fallthrough or `continue` | The next iteration sees the current move state. |
+| `break` | A move before the break reaches code after the loop. |
+| Zero iterations | A replacement inside the body alone cannot restore a value moved before the loop. |
+| `return` or failed `?` | The function exits and drops its remaining owned values. |
 
 ### 5. Returning references
 
@@ -755,18 +762,26 @@ A function cannot return a reference to its local stack storage. For example, th
 ```krypt
 def bad_ref() -> &i64:
     let x = 42
-    return &x   # ERROR: cannot return a reference to a local variable
+    return &x   # ERROR: cannot return a reference that may borrow a local variable
 ```
 
 Instead, return the owned value directly (`def good() -> i64: return 42`).
 
-In v0.4.1 the checker conservatively rejects returns of references, slices and aggregates that store them when it cannot prove their origin. You can forward an immutable parameter binding of reference or slice type directly. Assigning that parameter to a local alias and returning the alias can still be rejected. The checker also permits a literal `None` for an optional reference.
+A shared reference or slice passed by the caller can be forwarded through local aliases. A borrow of a local value still expires on return. For example, `let view = name.as_str()` cannot be returned when `name` is a local owned string. When the checker cannot establish a return origin, it may reject the program. Use an owned value for such results.
+
+```krypt
+def forward(x: &i64) -> &i64:
+    let alias = x
+    return alias
+```
+
+Borrowing a vector through `.at()` or `.as_slice()` keeps it borrowed in the binding's scope. Shadowing a reference does not release that scope's loan. This protects aliases that still refer to the original value.
 
 A slice declared with `let view: &[i64] = &xs` keeps `xs` borrowed until the binding leaves scope. Use a nested block when you need to modify the vector afterward.
 
 ### 6. Deterministic RAII Drop
 
-When any block exits (normally, or via `return`, `break`, `continue`, or `?`), Krypt emits `drop` calls in reverse declaration order for all still-owned variables (`String`, `Vec[T]`, `Box[T]`, `HashMap[K, V]`, and structs/enums containing them). Variables that were moved earlier are automatically skipped using compile-time ownership flags.
+When any block exits (normally, or via `return`, `break`, `continue`, or `?`), Krypt emits `drop` calls in reverse declaration order for all still-owned variables (`String`, `Vec[T]`, `Box[T]`, `HashMap[K, V]`, and structs/enums containing them). Generated C uses live flags to skip bindings whose values have moved. An immediate process exit after a runtime panic can bypass normal scope cleanup.
 
 ---
 
@@ -820,26 +835,43 @@ println("{} (len={})", view, owned.len())
 
 ## 14. Compiler Diagnostics & Common Errors
 
-`kryptc` reports the exact file, line, column, source underline, and (when helpful) a `help:` hint:
+A diagnostic includes a file, line, column and source span. In a loop the move and its later use can point to the same line. For example, this call consumes `s` during the first iteration.
+
+```krypt
+def consume(s: String):
+    println("{}", s)
+
+def demonstrate_error():
+    let s = String.from("owned")
+    for i in 0..2:
+        consume(s)
+```
+
+Running `kryptc check bad.kr` on that file produces the following diagnostic.
 
 ```text
-error: use of moved value 's' (moved at line 7)
-  --> examples/bad.kr:8:18
+error: use of moved value 's' (moved on a reachable path at line 7)
+  --> bad.kr:7:17
   |
-8 |     println("{}", s)
-  |                   ^
-  help: borrow with '&s' or duplicate with 's.clone()'
+7 |         consume(s)
+  |                 ^
+  help: borrow the value or reinitialize it before this use on every path, including later iterations
 ```
+
+For read-only access, change the parameter to `s: &String` and pass `&s`. For a consuming function, create a new `String` on each iteration.
 
 ### Troubleshooting Guide
 
 | Error Message Pattern | Cause | How to Fix |
 |-----------------------|-------|------------|
+| `standard module 'std.stats' is not imported` | Another file imported the package | Add `import std.stats` in the file containing the call |
+| `cannot return a reference that may borrow a local variable` | A result might outlive the owner | Return the owned value or a view derived from a borrowed parameter |
+| `cannot assign a capturing closure` | The destination may outlive the captured environment | Keep the closure in its original binding or pass a named function |
 | `tabs are not allowed in indentation` | Mixed tab and space indentation | Replace tabs with 4 spaces (or configure your editor to insert spaces) |
 | `type mismatch: expected 'i64', found 'i32'` | Implicit numeric widening is disallowed | Cast explicitly with `val as i64` |
 | `cannot assign to immutable variable 'x'` | Reassigning or mutating a `let` variable | Declare `let mut x = ...` |
 | `use of moved value 'x'` | Using a non-`Copy` variable after moving it | Borrow with `&x`, clone with `x.clone()`, or take `&T` in the callee |
-| `cannot borrow 'x' as mutable because it is already borrowed` | Active `&x` and `&mut x` overlap | End or drop the shared borrow before taking `&mut x` |
+| `cannot borrow 'x' as mutable because it is already borrowed` | Active `&x` and `&mut x` overlap | End the scope of the shared binding before taking `&mut x` |
 | `cannot move non-Copy field 'f' out of struct 'S'` | Tried to move/copy a non-`Copy` field (`String`, `Vec`, `struct`) by value | Call `.clone()`, borrow `&s.f`, or call borrowing methods like `.as_str()` |
 | `cannot mutate '...' through immutable reference` | Called a `&mut` method on a `&T` parameter or immutable variable | Accept `&mut T` or declare the owner with `let mut` |
 | `function '...' must return '...' on all control-flow paths` | One `if`/`match` branch omits `return` | Ensure every path returns a matching value |
@@ -910,9 +942,36 @@ def main():
     let borrowed = nums.at(1)    # Returns &T (works even when T is non-Copy like String!)
 ```
 
-> **Important (`[i]` vs `.at(i)`):** Direct indexing `v[i]` copies the element, so it works for `Copy` elements (`i64`, `bool`, `str`, `&T`). For `Vec[String]` or `Vec[MyStruct]`, use `v.at(i)` to get a safe `&String` / `&MyStruct` borrow without moving out of the vector!
+### Choosing an element access method
 
-### `&[T]` — Borrowed Slices
+| Expression | Result | Element requirement | Out of bounds |
+|---|---|---|---|
+| `items[i]` as a value | `T` | `Copy` | Runtime error |
+| `items.get(i)` | `Option[T]` | `Copy` | `None` |
+| `items.at(i)` | `&T` | Any element type | Runtime error |
+
+A `Task` with an owned `String` moves by default. Borrow it with `at` to read the title. If the index comes from user input, check it against `0` and `items.len()` before calling `at`.
+
+```krypt
+struct Task:
+    title: String
+
+def print_tasks(items: &[Task]):
+    for i in 0..items.len():
+        let task = items.at(i)
+        println("{}", task.title.as_str())
+
+def main():
+    let mut tasks: Vec[Task] = Vec.new()
+    tasks.push(Task(title: String.from("Check the compiler")))
+    print_tasks(&tasks)
+    tasks.push(Task(title: String.from("Run the tests")))
+    println("tasks = {}", tasks.len())
+```
+
+The loan ends when `print_tasks` returns, so the caller can push another task. Borrowing an indexed expression with `&items[i]` can still trigger an index-move diagnostic for a non-`Copy` element. Use `items.at(i)` directly.
+
+### `&[T]` borrowed slices
 
 A slice `&[T]` is a lightweight, non-owning `{ ptr, len }` view over contiguous elements in a `Vec[T]`. Functions taking `&[T]` can read any vector without copying or taking ownership:
 
@@ -1129,17 +1188,14 @@ If you declare functions from `libm`, `sqlite3`, `SDL2`, or your own `.c`/`.a` l
 
 ### Organizing Multi-File Code (`import`)
 
-Split larger programs across multiple `.kr` files and load them using `import`:
+The following layout illustrates a project with two local modules.
 
-```text
-my_app/
-├── krypt.toml
-└── src/
-    ├── main.kr
-    ├── math.kr
-    └── utils/
-        └── mod.kr
-```
+| Path | Purpose |
+|---|---|
+| `my_app/krypt.toml` | Project manifest |
+| `my_app/src/main.kr` | Program entry point |
+| `my_app/src/math.kr` | A local module imported as `math` |
+| `my_app/src/utils/mod.kr` | A directory module imported as `utils` |
 
 `import` resolves modules relative to the current file's directory or the entry directory, searching `<segment>.kr` or `<segment>/mod.kr`. The last segment of the import path acts as the namespace prefix when calling functions:
 
@@ -1152,7 +1208,6 @@ def add(a: i64, b: i64) -> i64:
 ```krypt
 # src/main.kr
 import math
-import utils   # Resolves src/utils/mod.kr
 
 def main():
     println("sum = {}", math.add(10, 32))
@@ -1168,7 +1223,7 @@ cd my_app
 kryptc run
 ```
 
-Generated `krypt.toml`:
+The generated `krypt.toml` has empty build settings. Add libraries and compiler flags here when a project needs them.
 
 ```toml
 [package]
@@ -1177,50 +1232,60 @@ version = "0.1.0"
 entry = "src/main.kr"
 
 [build]
-libs = ["m"]
-cc_flags = ["-O2"]
+libs = []
+cc_flags = []
 ```
 
-Inside any directory (or subdirectory) containing `krypt.toml`, you can run `kryptc check`, `kryptc build`, `kryptc run`, `kryptc test`, and `kryptc fmt` with no file argument—`kryptc` automatically finds your manifest and entry point.
+Run `kryptc check`, `kryptc build`, `kryptc run` or `kryptc test` from the project directory to use the manifest entry point. Use `kryptc fmt` to format the project.
 
 ---
 
-## 20. Core Standard Library (`std.fs`, `std.io`, `std.env`) & `?` Operator
+## 20. Standard Library and Error Propagation
 
 ### The `?` Error Propagation Operator
 
-Writing `match` around every fallible `Result` or `Option` call gets repetitive quickly. Appending `?` automatically:
-- **Unwraps `Ok(val)` / `Some(val)`** and yields `val`, OR
-- **Early-returns `Err(e)` / `None`** from the enclosing function (cleaning up all owned locals before returning!).
+Apply `?` to a `Result` or `Option` inside a function that returns the corresponding type. Success yields the inner value. Failure returns `Err(e)` or `None` immediately and cleans up the remaining owned locals.
+
+Save this example as `file_size.kr`. Build it with `kryptc build file_size.kr -o file_size`, then run `./file_size file_size.kr` on Unix or `.\file_size.exe file_size.kr` on Windows. Passing the path to the compiled executable makes it available through `std.env.args()`.
 
 ```krypt
 import std.fs
 import std.env
 import std.io
 
-def count_lines(path: &String) -> Result[i64, str]:
+def file_size(path: &String) -> Result[i64, str]:
     let content = std.fs.read_to_string(path)?
-    let lines = content.split("\n")
-    return Ok(lines.len())
+    return Ok(content.len())
 
 def main() -> Result[(), str]:
     let args = std.env.args()
     if args.len() < 2:
-        std.io.eprintln("usage: count_lines <file>")
+        std.io.eprintln("usage: file_size <file>")
         return Err("missing file argument")
 
     let path = args.at(1)
     if not std.fs.exists(path):
         return Err("file does not exist")
 
-    let n = count_lines(path)?
-    println("lines = {}", n)
+    let n = file_size(path)?
+    println("bytes = {}", n)
     return Ok(())
 ```
 
 ### Standard Library Modules
 
-Import standard modules explicitly at the top of your file (e.g. `import std.fs`). Calls work both qualified (`std.fs.exists(...)`) and by short module name (`fs.exists(...)`).
+Import each standard module in every file that calls it. With `import std.fs`, you can write `std.fs.exists(path)` or `fs.exists(path)`. Use the qualified form if a local variable is named `fs`. A standard-library import does not introduce the bare function name `exists`.
+
+| Module | Use it for | Implementation |
+|---|---|---|
+| `std.fs` | Checking, reading and writing files | Native I/O |
+| `std.io` | Reading a line and printing to standard error | Native I/O and compiler formatting |
+| `std.env` | Process arguments and environment variables | Native process access |
+| `std.math` | Scalar operations on `f64` | [Krypt source](stdlib/math.kr) |
+| `std.stats` | Summaries of borrowed `f64` slices | [Krypt source](stdlib/stats.kr) |
+| `std.ml` | Loading data, preprocessing, metrics and Adam | Tensor runtime, covered in chapter 24 |
+
+The compiler embeds these packages. Adding a project directory named `stdlib` does not override the bundled functions. The [native interface](runtime/README.md) describes the C99 contract for files, input buffers and environment variables.
 
 #### `std.fs` (Filesystem)
 
@@ -1230,6 +1295,8 @@ Import standard modules explicitly at the top of your file (e.g. `import std.fs`
 | `std.fs.write_file(path, text)` | `(str \| &String, str \| &String) -> Result[(), str]` | Creates or overwrites a file |
 | `std.fs.exists(path)` | `(str \| &String) -> bool` | Checks whether `path` exists and is readable |
 
+`read_to_string` expects a seekable file. `write_file` truncates an existing file and can leave partial output on failure. Use these functions for text. Embedded NUL bytes can truncate text passed to C string operations.
+
 #### `std.io` (Standard Input & Error Output)
 
 | Function | Signature | Description |
@@ -1238,6 +1305,8 @@ Import standard modules explicitly at the top of your file (e.g. `import std.fs`
 | `std.io.eprintln(...)` | `(...) -> ()` | Prints formatted output with `{}` placeholders to `stderr` + newline |
 | `std.io.eprint(...)` | `(...) -> ()` | Prints formatted output to `stderr` without a newline |
 
+`read_line()` returns `Ok` with an empty string for a blank line. A final line without a newline also succeeds. Reading again at end of input returns `Err`.
+
 #### `std.env` (CLI Arguments & Environment Variables)
 
 | Function | Signature | Description |
@@ -1245,20 +1314,48 @@ Import standard modules explicitly at the top of your file (e.g. `import std.fs`
 | `std.env.args()` | `() -> Vec[String]` | Returns CLI arguments (`args.at(0)` is the executable path) |
 | `std.env.var(name)` | `(str \| &String) -> Option[String]` | Reads an environment variable if set |
 
-### Built-in `@test` Runner (`kryptc test`)
+#### Bundled KRYPT packages
 
-Mark zero-parameter functions returning `()` or `Result[(), str/String]` with `@test` and execute them with `kryptc test`:
+The next example prints `2`. The samples have a mean of `2.5`, and `clamp` limits that result to the interval from `0.0` through `2.0`.
 
 ```krypt
-import std.fs
+import std.math
+import std.stats
+
+def main():
+    let samples = [1.0, 2.0, 3.0, 4.0]
+    let average = std.stats.mean(&samples).unwrap_or(0.0)
+    println("{}", math.clamp(average, 0.0, 2.0))
+```
+
+| Function | Input | Result |
+|---|---|---|
+| `math.abs(value)` | `f64` | Absolute value as `f64` |
+| `math.clamp(value, low, high)` | Three `f64` values | Bounds the value to the inclusive interval. Requires `low <= high`. |
+| `math.lerp(start, end, weight)` | Three `f64` values | Weighted interpolation as `f64`. Weights outside 0 to 1 extrapolate. |
+| `stats.sum(values)` | `&[f64]` | `f64`, zero for empty input |
+| `stats.mean(values)` | `&[f64]` | `Option[f64]`, `None` for empty input |
+| `stats.variance(values)` | `&[f64]` | Population variance (mean squared deviation), returned as `Option[f64]`. Empty input gives `None`. |
+
+`stats.mean` and `stats.variance` return `Option[f64]` so an empty dataset can be distinguished from one whose result is zero. For `[1.0, 2.0, 3.0, 4.0]`, the population variance is `1.25`. The functions borrow their inputs and leave the vector available for reuse. `math.clamp` triggers a runtime assertion if the lower bound exceeds the upper bound.
+
+### Built-in `@test` Runner (`kryptc test`)
+
+Add `@test` to a zero-parameter function that returns `()`, `Result[(), str]` or `Result[(), String]`. Save the following as `stats_tests.kr` and run `kryptc test stats_tests.kr`.
+
+```krypt
+import std.stats
 
 @test
-def test_arithmetic():
-    assert(2 + 2 == 4, "addition works")
+def test_population_variance():
+    let values = [1.0, 2.0, 3.0, 4.0]
+    assert(stats.variance(&values).unwrap_or(-1.0) == 1.25, "variance")
 
 @test
-def test_read_manifest() -> Result[(), str]:
-    let _txt = std.fs.read_to_string("krypt.toml")?
+def test_empty_mean() -> Result[(), str]:
+    let values: Vec[f64] = Vec.new()
+    if stats.mean(&values).is_some():
+        return Err("an empty vector has no mean")
     return Ok(())
 ```
 
@@ -1293,7 +1390,7 @@ Closure parameter and return types can often be omitted when passed directly to 
 
 - Closures capture outer **`Copy`** variables (`i64`, `f64`, `bool`, `str`, `&T`) by value on the stack with **zero heap allocation**.
 - Capturing non-`Copy` values (`String`, `Vec[T]`, `struct`) by move into a closure is disallowed at compile time (`cannot capture non-Copy variable`).
-- To guarantee stack safety without a garbage collector, closures that capture local variables cannot be `return`ed from their enclosing function.
+- A closure that captures locals cannot be returned. The checker also rejects assigning a capturing closure to storage that may outlive its environment. Keep the closure in a local binding or pass it directly to a higher-order function.
 
 ### Higher-Order Methods on `Vec[T]` & `&[T]`
 
@@ -1348,7 +1445,6 @@ kryptc fmt --check examples/dyn_traits.kr
 
 `kryptc lsp` starts a zero-dependency Language Server Protocol server speaking JSON-RPC 2.0 (`Content-Length` framing) over standard I/O:
 
-- `kryptc` automatically detects math (`std.ml`, `Tensor`, `Tape`) and thread (`parallel:` / `spawn` / `Channel` / `Mutex`) usage and links `-lm` and `-pthread` when invoking `gcc`.
 - **`textDocument/publishDiagnostics`**: Real-time lexing, parsing, type checking, and borrow checking errors with spans and `help:` hints on `didOpen`, `didChange`, and `didSave` (including resolving local sibling module `import`s for `file://` workspaces).
 - **`textDocument/hover`**: Inspects inferred types of expressions, `let` bindings, function signatures, structs, enums, and traits under the cursor.
 - **`textDocument/formatting`**: Formats `.kr` documents in memory using `kryptc fmt`.
@@ -1398,25 +1494,32 @@ def main() -> i64:
 - [`examples/ownership.kr`](examples/ownership.kr) — `String`, `&String`, `&mut String`, `.clone()`, move semantics
 - [`examples/shapes.kr`](examples/shapes.kr) — `struct`, `enum`, `Result[f64, str]`, pattern destructuring
 - [`examples/v02_showcase.kr`](examples/v02_showcase.kr) — Methods/`impl`, traits, generics, `Vec`, slices, `Box`, `unsafe` & C FFI
+- [`examples/std_packages.kr`](examples/std_packages.kr) - Borrow a vector, compute its mean and clamp the result in Krypt
 - [`examples/file_tool.kr`](examples/file_tool.kr) — `std.fs`, `std.io`, `std.env`, `?` error propagation, and `Result` `main()`
 - [`examples/hashmap_and_tests.kr`](examples/hashmap_and_tests.kr) — `HashMap[K, V]`, string helpers, and `@test` functions
 - [`examples/closures_and_hof.kr`](examples/closures_and_hof.kr) — `fn(...)` types, capturing closures, `.map()`, `.filter()`, `.any()`, `.all()`
 - [`examples/dyn_traits.kr`](examples/dyn_traits.kr) — `&dyn Trait` fat-pointer vtable dispatch and `Vec[&dyn Trait]`
 - [`examples/parallel_demo.kr`](examples/parallel_demo.kr) — Structured concurrency with `parallel:`, `spawn`, `Channel[T]`, and `Mutex[T]`
-- [`examples/ml_training.kr`](examples/ml_training.kr) — Built-in `Tensor`, reverse-mode autograd `Tape`, Adam/SGD training, and `.accuracy()`
+- [`examples/ml_training.kr`](examples/ml_training.kr) — Built-in `Tensor`, reverse-mode autograd `Tape`, Adam/SGD training, and `std.ml.accuracy`
 - [`examples/modules_demo/`](examples/modules_demo/) — Multi-file `import` + `krypt.toml` project
 
 ### Compiler roadmap
 
-- **v0.4.1** tightened loop ownership checks, reference returns and ML input validation.
-- **v0.5.0** introduces file and node IDs, typed statements and control-flow graphs for return checking. The compiler still emits C99.
-- **v0.6.0** will focus on ownership across control-flow edges, reference origins and explicit cleanup.
+| Version | Scope |
+|---|---|
+| v0.4.1 | Stabilized loop moves, reference returns, cross-entropy and input validation. |
+| v0.5.0 | Added source tracking, typed statements and control flow for checking returns. |
+| v0.6.0 | Extended move analysis across loops and branches, tracked borrow origins and planned cleanup. |
+| v0.7.0 development | Bundled source packages, shared native signatures and the versioned C99 interface. |
+| v0.8.0 planned | Float32 tensors, lower autograd memory use, gradient checks, mini-batches, faster matrix multiplication, model serialization and inference. |
+| v0.9.0 planned | Diagnostics, editor tooling, compatibility tests, package management, benchmarks and the language specification. |
+| v1.0.0 goal | Defined language semantics, compatibility commitments and documented memory safety boundaries. |
 
 ---
 
 ## 23. Structured Concurrency (`parallel:`, `spawn`, `Channel[T]`, `Mutex[T]`)
 
-Krypt provides **scoped, race-free parallelism** built right into the borrow checker—no runtime garbage collector and no detached dangling threads.
+Krypt groups spawned tasks in a `parallel:` block. The checker tracks borrowed captures and restricts which values may cross thread boundaries. Code using raw pointers or foreign functions must also follow the synchronization rules of that code.
 
 ### Scoped `parallel:` Blocks & `spawn`
 
@@ -1447,6 +1550,7 @@ def main():
 
 - **Mandatory Join Guarantee**: Any `JoinHandle[T]` not explicitly consumed by `.join()` is **automatically joined and freed** before the `parallel:` block (or inner scope) exits—even on early `return` or `?`.
 - **Non-Escaping Handles**: `JoinHandle[T]` cannot be returned out of a function, assigned to variables declared outside `parallel:`, pushed into an outer `Vec`, or sent into another `spawn`.
+- Declare borrowed inputs outside `parallel:`. A spawned task cannot borrow a binding created inside that region, even if the task is joined immediately.
 - **Persistent Borrow Locking**: Variables captured by `&` or `&mut` in a `spawn` stay borrowed for the entire `parallel:` region so sibling threads and the parent block obey shared-XOR-mutable exclusivity.
 
 ### Thread Safety Rules (`Send` / `Sync`)
@@ -1516,7 +1620,31 @@ def main():
 
 ## 24. Built-In Machine Learning (`Tensor`, `Tape`/`Var`, `std.ml`)
 
-Krypt v0.4.0 includes a zero-dependency C99 tensor, data-pipeline, and reverse-mode automatic differentiation engine—no Python runtime or external C libraries needed.
+The current runtime uses dense two-dimensional `f64` tensors. The scalar type `f32` exists in Krypt, but tensor storage remains `f64`. Use `Tensor` operations for a forward pass and a `Tape` when you need gradients. Import `std.ml` for the dataset, metric and optimizer functions below.
+
+### One classification step
+
+The following program uses two rows of class scores. The first example belongs to class zero and the second to class one. Both are classified correctly. The loss is about `0.126928` because the logits still assign some probability to the other class.
+
+```krypt
+import std.ml
+
+def main() -> Result[(), str]:
+    let scores = Tensor.from_vec(2, 2, [2.0, 0.0, 0.0, 2.0])?
+    let labels = Tensor.from_vec(2, 1, [0.0, 1.0])?
+    let mut tape = Tape.new()
+    let logits = tape.param(&scores)
+    let targets = tape.input(&labels)
+    let loss = tape.cross_entropy_loss(logits, targets)
+    tape.backward(loss)
+    let gradient = tape.grad(logits)
+    println("loss = {}", tape.value(loss).at(0, 0))
+    println("accuracy = {}", std.ml.accuracy(&scores, &labels))
+    println("gradient[0, 0] = {}", gradient.at(0, 0))
+    return Ok(())
+```
+
+The gradient at `(0, 0)` is approximately `-0.0596015`. A gradient descent update would increase that correct class score.
 
 ### Dense 2D Matrices (`Tensor`)
 
@@ -1535,7 +1663,22 @@ Krypt v0.4.0 includes a zero-dependency C99 tensor, data-pipeline, and reverse-m
 
 ### Reverse-Mode Autograd (`Tape` & `Var`)
 
-Build dynamic computation graphs inside a `Tape`, call `.backward(loss)` to accumulate reverse-mode gradients, inspect tensors with `.value(v)` / `.grad(v)`, and update model weights with `.sgd_step(...)` or `std.ml.adam_step(...)`:
+A `Var` is a node index in a particular tape. Keep each handle with the tape that created it. An index from a different tape can refer to the wrong node even when the index is in range.
+
+| Operation | Behavior |
+|---|---|
+| `tape.input(&x)`, `tape.param(&w)` | Copy the tensor into the graph. Use `param` to request derivatives for a trainable value and `input` for fixed data. |
+| `add`, `sub`, `mul`, `matmul`, `add_bias` | Combine two handles and return a new `Var`. |
+| `relu`, `sigmoid`, `tanh` | Record an activation on one handle. |
+| `mse_loss`, `cross_entropy_loss` | Produce a scalar loss node. |
+| `backward(loss)` | Clears old gradients, seeds the loss with ones and propagates derivatives in reverse order. Contributions from multiple paths add within this pass. |
+| `zero_grad()` | Clears gradient buffers while retaining the graph. |
+| `value(v)`, `grad(v)` | Return owned copies. Repeated calls allocate additional tensor buffers. |
+| `sgd_step(&mut w, vw, lr)` | Applies the gradient from `vw` to the original parameter `w`. |
+
+Create a fresh tape inside each training iteration. The tape stores values and gradient buffers until it is dropped. Reusing one tape and repeatedly recording operations grows the graph. For evaluation, use tensor methods directly, for example `x.matmul(&weights).add_bias(&bias).tanh()`.
+
+The following training function uses Adam for the first weight matrix and SGD for the remaining parameters. Keep the Adam moment buffers outside the loop. Run [ml_training.kr](examples/ml_training.kr) for the complete program with progress output.
 
 ```krypt
 import std.ml
@@ -1577,7 +1720,7 @@ def train_xor() -> Result[(), str]:
 
 ### Cross-entropy loss
 
-Use `tape.cross_entropy_loss(logits, targets)` with raw, finite logits of shape `N x C`, where `N > 0` and `C >= 2`. Pass targets through `tape.input`. Choose one of two layouts.
+Use `tape.cross_entropy_loss(logits, targets)` with raw, finite logits of shape `N x C`, where `N > 0` and `C >= 2`. Pass targets through `tape.input`. Applying `softmax` before this loss changes the objective because the loss normalizes its input internally. Choose one of two layouts.
 
 - An `N x 1` column contains integer class indices from `0` through `C - 1`.
 - An `N x C` matrix contains finite probabilities in `[0, 1]`. Each row must sum to one within `1e-6`. Both one-hot and soft labels work.
@@ -1586,7 +1729,7 @@ The loss averages over rows. It uses shifted logits to keep large prediction err
 
 ### Dataset Loading & Preprocessing (`std.ml`)
 
-Import `import std.ml` to access CSV dataset ingestion, normalization, evaluation metrics, and Adam optimization:
+Add `import std.ml` in the file that calls these functions.
 
 | Function | Signature | Description |
 |----------|-----------|-------------|
@@ -1598,3 +1741,18 @@ Import `import std.ml` to access CSV dataset ingestion, normalization, evaluatio
 | `std.ml.mse(pred, target)` | `(&Tensor, &Tensor) -> f64` | Computes Mean Squared Error |
 | `std.ml.accuracy(logits, targets)` | `(&Tensor, &Tensor) -> f64` | Computes classification accuracy (supports binary `Nx1`, class-index `Nx1`, or one-hot `NxC`) |
 | `std.ml.adam_step(&mut param, grad, &mut m, &mut v, lr, step)` | `(&mut Tensor, &Tensor, &mut Tensor, &mut Tensor, f64, i64)` | Bias-corrected Adam update. Start step at 1 and use a finite nonnegative learning rate. |
+
+### Data and model checks
+
+- `load_csv` reads rectangular numeric rows and skips blank lines. With `has_header = true` it skips the first nonblank row. Quoted fields and categorical values require preprocessing.
+- Use the same ratio and row order for features and labels. `slice_train` and `slice_test` split consecutive rows without shuffling. Use a finite ratio from `0.0` through `1.0`.
+- `standardize` and `minmax_scale` compute statistics on the supplied tensor and mutate it. For reproducible evaluation, preserve the training transformation and apply it to test samples. Fitting the transformation separately to test data changes the feature scale.
+- For one-column binary predictions, `accuracy` thresholds both predictions and targets at `0.5`. Use sigmoid probabilities. For multiple classes, it compares row maxima to the class index or the target row's maximum. Ties select the first maximum.
+- Keep each Adam parameter, gradient and pair of moment buffers the same shape. Initialize both moments to zero and increment the step once per update.
+- File I/O, `Tensor.from_vec` and `reshape` report errors through `Result`. Invalid matrix products, out-of-bounds indexing and invalid cross-entropy inputs terminate the generated program. The `?` operator only propagates `Result` or `Option` failures.
+
+### Saving and restoring tensors
+
+`weights.save("weights.ktensor")?` writes one tensor. Read it with `let weights = Tensor.load("weights.ktensor")?` inside a function returning a compatible `Result`. The current `KTENSOR1` format stores an eight-byte header, two native-order `i64` dimensions and row-major `f64` values. Use matching platforms and check shapes after loading.
+
+To reproduce a model, keep the network definition, feature scaling and class order alongside all weight and bias files. To resume Adam training, also save the moment tensors and record the update count. A tensor file alone contains none of that additional state.

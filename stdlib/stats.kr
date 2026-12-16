@@ -1,0 +1,20 @@
+def sum(values: &[f64]) -> f64:
+    let mut total = 0.0
+    for value in values:
+        total += value
+    return total
+
+def mean(values: &[f64]) -> Option[f64]:
+    if values.len() == 0:
+        return None
+    return Some(sum(values) / (values.len() as f64))
+
+def variance(values: &[f64]) -> Option[f64]:
+    if values.len() == 0:
+        return None
+    let center = sum(values) / (values.len() as f64)
+    let mut total = 0.0
+    for value in values:
+        let delta = value - center
+        total += delta * delta
+    return Some(total / (values.len() as f64))

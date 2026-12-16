@@ -1,5 +1,9 @@
 # 2. Installation & CLI Usage
 
+### Choose a compiler version
+
+For the exact behavior in this guide, run `cargo run --locked -- --version` from this checkout. Replace `kryptc` in any command below with `cargo run --locked --` to use that compiler without changing your installation. The release downloads may contain an earlier version.
+
 ### Prerequisites
 
 `kryptc` compiles Krypt source to ISO C99 and invokes **`gcc`** to build native executables. Make sure `gcc` is installed and available on your `PATH`:
@@ -30,7 +34,7 @@ kryptc --version
 
 ### Option B: Manual Archive Download (No Rust Required)
 
-Download the prebuilt archive for your platform from [GitHub Releases (`v0.3.6`)](https://github.com/syedaakibhossain-prog/KRYPT/releases/tag/v0.3.6):
+Download the prebuilt archive for your platform from [GitHub Releases](https://github.com/syedaakibhossain-prog/KRYPT/releases):
 
 | Platform | Archive |
 |----------|---------|
@@ -55,19 +59,14 @@ kryptc.exe --help
 
 ### Option C: Install from Source with Cargo
 
-If you have the Rust toolchain (`cargo` + `rustc`) installed:
+From the root of the checkout you want to install, use Cargo and the checked-in lockfile.
 
 ```bash
-# Install directly from GitHub
-cargo install --git https://github.com/syedaakibhossain-prog/KRYPT.git --tag v0.3.6
-
-# Or clone and install locally
-git clone https://github.com/syedaakibhossain-prog/KRYPT.git
-cd KRYPT
-cargo install --path .
+cargo install --locked --path .
+kryptc --version
 ```
 
-To upgrade an existing Cargo installation later, re-run the same command with `--force` (or pull and `cargo install --path . --force`).
+Rebuild the compiler after changing a bundled package or a runtime header. Their contents are embedded when Cargo builds `kryptc`.
 
 ### CLI Commands Reference
 

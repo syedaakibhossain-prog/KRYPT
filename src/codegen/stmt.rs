@@ -28,19 +28,27 @@ impl<'a> Codegen<'a> {
         }
     }
 
-    pub(super) fn emit_all_drops(&mut self) {
+    pub(super) fn emit_cleanup(&mut self, cleanup: Cleanup) {
         let len = self.owned_scopes.len();
-        for idx in (0..len).rev() {
+        let start = match cleanup {
+            Cleanup::Function => 0,
+            Cleanup::Scopes(count) => len.checked_sub(count).expect("invalid cleanup depth"),
+        };
+        for idx in (start..len).rev() {
             self.emit_drops_for_scope_idx(idx);
         }
     }
 
-    pub(super) fn emit_loop_break_drops(&mut self) {
-        let min_depth = self.loop_scope_depths.last().copied().unwrap_or(0);
-        let len = self.owned_scopes.len();
-        for idx in (min_depth..len).rev() {
-            self.emit_drops_for_scope_idx(idx);
-        }
+    // Condition temporaries must not survive a loop iteration or leak out
+    // of an elif/short-circuit arm that might never execute.
+    pub(super) fn emit_condition(&mut self, expr: &Expr) -> String {
+        self.owned_scopes.push(Vec::new());
+        let value = self.emit_expr(expr);
+        let tmp = self.fresh_tmp("condition");
+        self.line(&format!("bool {} = {};", tmp, value));
+        self.emit_cleanup(Cleanup::Scopes(1));
+        self.owned_scopes.pop();
+        tmp
     }
 
     pub(super) fn mark_moved_name(&mut self, c_name: &str, ty: &Type) {
@@ -82,7 +90,7 @@ impl<'a> Codegen<'a> {
                 } else {
                     let c_name = self.alloc_local_c_name(name);
                     self.line(&format!("{} {} = {};", c_type(&ty), c_name, val_c));
-                    if ty.needs_drop(&self.checked.structs, &self.checked.enums) {
+                    if self.info().drops.owned.contains(&stmt.span.id) {
                         let flag = self.fresh_tmp(&format!("own_{}", sanitize_c_ident(name)));
                         self.line(&format!("bool {} = true;", flag));
                         self.owned_scopes.last_mut().unwrap().push(OwnedLocal {
@@ -211,25 +219,25 @@ impl<'a> Codegen<'a> {
                     let val = self.emit_expr(expr);
                     if ty == Type::Unit {
                         self.line(&format!("{};", val));
-                        self.emit_all_drops();
+                        self.emit_cleanup(self.info().drops.exits[&stmt.span.id]);
                         self.line("return;");
                     } else {
                         let tmp = self.fresh_tmp("ret");
                         self.line(&format!("{} {} = {};", c_type(&ty), tmp, val));
-                        self.emit_all_drops();
+                        self.emit_cleanup(self.info().drops.exits[&stmt.span.id]);
                         self.line(&format!("return {};", tmp));
                     }
                 } else {
-                    self.emit_all_drops();
+                    self.emit_cleanup(self.info().drops.exits[&stmt.span.id]);
                     self.line("return;");
                 }
             }
             StmtKind::Break => {
-                self.emit_loop_break_drops();
+                self.emit_cleanup(self.info().drops.exits[&stmt.span.id]);
                 self.line("break;");
             }
             StmtKind::Continue => {
-                self.emit_loop_break_drops();
+                self.emit_cleanup(self.info().drops.exits[&stmt.span.id]);
                 self.line("continue;");
             }
             StmtKind::Unsafe { body } => {
@@ -251,12 +259,12 @@ impl<'a> Codegen<'a> {
                 else_body,
             } => {
                 for (i, (cond, body)) in branches.iter().enumerate() {
-                    let cond_c = self.emit_expr(cond);
-                    if i == 0 {
-                        self.line(&format!("if ({}) {{", cond_c));
-                    } else {
-                        self.line(&format!("}} else if ({}) {{", cond_c));
+                    if i != 0 {
+                        self.line("} else {");
+                        self.indent += 1;
                     }
+                    let cond_c = self.emit_condition(cond);
+                    self.line(&format!("if ({}) {{", cond_c));
                     self.indent += 1;
                     self.emit_block(body);
                     self.indent -= 1;
@@ -268,14 +276,17 @@ impl<'a> Codegen<'a> {
                     self.indent -= 1;
                 }
                 self.line("}");
+                for _ in 1..branches.len() {
+                    self.indent -= 1;
+                    self.line("}");
+                }
             }
             StmtKind::While { cond, body } => {
-                let cond_c = self.emit_expr(cond);
-                self.line(&format!("while ({}) {{", cond_c));
+                self.line("while (true) {");
                 self.indent += 1;
-                self.loop_scope_depths.push(self.owned_scopes.len());
+                let cond_c = self.emit_condition(cond);
+                self.line(&format!("if (!{}) break;", cond_c));
                 self.emit_block(body);
-                self.loop_scope_depths.pop();
                 self.indent -= 1;
                 self.line("}");
             }
@@ -304,9 +315,7 @@ impl<'a> Codegen<'a> {
                         c_var, s, c_var, cmp, end_tmp, c_var
                     ));
                     self.indent += 1;
-                    self.loop_scope_depths.push(self.owned_scopes.len());
                     self.emit_block(body);
-                    self.loop_scope_depths.pop();
                     self.indent -= 1;
                     self.line("}");
                     self.var_scopes.pop();
@@ -356,9 +365,7 @@ impl<'a> Codegen<'a> {
                         ptr_field,
                         idx_tmp
                     ));
-                    self.loop_scope_depths.push(self.owned_scopes.len());
                     self.emit_block(body);
-                    self.loop_scope_depths.pop();
                     self.indent -= 1;
                     self.line("}");
                     let col_scope_idx = self.owned_scopes.len() - 1;
@@ -383,6 +390,12 @@ impl<'a> Codegen<'a> {
                     let tmp = self.fresh_tmp("sp");
                     self.line(&format!("{} {} = {};", c_type(&ty), tmp, c));
                     self.register_temp_owned(tmp, ty);
+                } else if self.info().drops.owned.contains(&stmt.span.id) {
+                    let ty = self.expr_type(expr);
+                    let tmp = self.fresh_tmp("discard");
+                    self.line(&format!("{} {} = {};", c_type(&ty), tmp, c));
+                    let drop_call = self.drop_expr_for_type(&ty, &format!("&{}", tmp));
+                    self.line(&format!("{};", drop_call));
                 } else if !c.is_empty() {
                     self.line(&format!("{};", c));
                 }

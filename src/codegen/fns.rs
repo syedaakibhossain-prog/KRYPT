@@ -124,7 +124,6 @@ impl<'a> Codegen<'a> {
 
         let saved_var_scopes = std::mem::take(&mut self.var_scopes);
         let saved_scopes = std::mem::take(&mut self.owned_scopes);
-        let saved_loops = std::mem::take(&mut self.loop_scope_depths);
         let saved_info = self.cur_info.replace(&sp.info);
         let saved_ret = std::mem::replace(&mut self.current_return, sp.result_ty.clone());
 
@@ -199,7 +198,6 @@ impl<'a> Codegen<'a> {
 
         self.cur_info = saved_info;
         self.current_return = saved_ret;
-        self.loop_scope_depths = saved_loops;
         self.owned_scopes = saved_scopes;
         self.var_scopes = saved_var_scopes;
     }
@@ -256,7 +254,6 @@ impl<'a> Codegen<'a> {
         let saved_info = self.cur_info.replace(&clos.info);
         let saved_ret = std::mem::replace(&mut self.current_return, clos.return_type.clone());
         let saved_scopes = std::mem::take(&mut self.owned_scopes);
-        let saved_loops = std::mem::take(&mut self.loop_scope_depths);
         self.owned_scopes.push(Vec::new());
 
         let body_c = self.emit_expr(&clos.body);
@@ -277,7 +274,6 @@ impl<'a> Codegen<'a> {
             self.line(&format!("return {};", tmp));
         }
 
-        self.loop_scope_depths = saved_loops;
         self.owned_scopes = saved_scopes;
         self.var_scopes = saved_var_scopes;
         self.cur_info = saved_info;
@@ -296,7 +292,6 @@ impl<'a> Codegen<'a> {
         self.owned_scopes.push(Vec::new());
         self.var_scopes.clear();
         self.var_scopes.push(HashMap::new());
-        self.loop_scope_depths.clear();
 
         if let (Some(ReceiverKind::Value { .. }), Some(st)) = (mf.receiver, &mf.self_ty) {
             self.var_scopes

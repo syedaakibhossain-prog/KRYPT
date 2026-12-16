@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 
 use crate::span::{Diagnostic, Span};
 use crate::types::Type;
@@ -6,21 +6,19 @@ use crate::types::Type;
 use super::*;
 
 impl Checker {
-    pub(super) fn check_block(&mut self, stmts: &[Stmt]) -> Result<bool, Diagnostic> {
+    pub(super) fn check_block(&mut self, stmts: &[Stmt]) -> Result<(), Diagnostic> {
         self.push_scope();
-        let mut diverges = false;
+        let saved_site = self.moves.site;
         for stmt in stmts {
-            if diverges {
-                self.check_stmt(stmt)?;
-            } else if self.check_stmt(stmt)? {
-                diverges = true;
-            }
+            self.moves.site = Some(stmt.span.id);
+            self.check_stmt(stmt)?;
         }
+        self.moves.site = saved_site;
         self.pop_scope();
-        Ok(diverges)
+        Ok(())
     }
 
-    pub(super) fn check_stmt(&mut self, stmt: &Stmt) -> Result<bool, Diagnostic> {
+    fn check_stmt(&mut self, stmt: &Stmt) -> Result<(), Diagnostic> {
         match &stmt.kind {
             StmtKind::Let {
                 name,
@@ -113,25 +111,31 @@ impl Checker {
                     },
                 );
 
+                let origin = self.borrow_origin(value);
+                if let Some((owner, exclusive)) = borrows_from {
+                    self.retain_loan(&owner, exclusive);
+                } else if matches!(final_ty, Type::Ref { .. } | Type::Slice(_) | Type::Str) {
+                    self.retain_view(value)?;
+                }
                 let has_captures = self.expr_has_captures(value);
                 self.insert_var(
                     name.clone(),
                     VarInfo {
                         ty: final_ty,
                         is_mut: *is_mut,
-                        state: OwnershipState::Owned,
+                        id: LocalId::default(),
                         shared_borrows: 0,
                         mut_borrowed: false,
-                        borrows_from,
+                        origin,
                         has_captures,
                         is_borrowed_binding: false,
                     },
                 );
-                Ok(false)
+                Ok(())
             }
             StmtKind::Assign { target, op, value } => {
                 self.check_assign(target, *op, value, stmt.span)?;
-                Ok(false)
+                Ok(())
             }
             StmtKind::Return(expr_opt) => {
                 let expected = self.current_return.clone();
@@ -139,16 +143,19 @@ impl Checker {
                     Some(expr) => {
                         let ty = self.check_expr(expr, Some(&expected))?;
                         self.expect_or_coerce(&expected, &ty, expr.span)?;
-                        if self.stores_reference(&expected, &mut BTreeSet::new())
-                            && !self.forwards_borrowed_parameter(expr)
-                            && !matches!(&expr.kind, ExprKind::Var(n) if n == "None" && matches!(expected, Type::Option(_)))
+                        let origin = self.borrow_origin(expr);
+                        if (self.stores_reference(&expected, &mut BTreeSet::new())
+                            && !matches!(origin, Origin::Caller(_))
+                            && !matches!(&expr.kind, ExprKind::Var(n) if n == "None" && matches!(expected, Type::Option(_))))
+                            || (expected == Type::Str
+                                && !matches!(origin, Origin::Caller(_) | Origin::Static))
                         {
                             return Err(Diagnostic::error(
                                 "cannot return a reference that may borrow a local variable",
                                 expr.span,
                             )
                             .with_hint(
-                                "return an owned value or forward a borrowed parameter directly",
+                                "return an owned value or a reference derived from a borrowed parameter",
                             ));
                         }
                         if Self::contains_join_handle(&ty) {
@@ -173,28 +180,21 @@ impl Checker {
                         }
                     }
                 }
-                Ok(true)
+                Ok(())
             }
-            StmtKind::Break => {
-                let Some(mut frame) = self.loops.pop() else {
+            StmtKind::Break | StmtKind::Continue => {
+                if self.loop_depth == 0 {
+                    let keyword = if matches!(stmt.kind, StmtKind::Break) {
+                        "break"
+                    } else {
+                        "continue"
+                    };
                     return Err(Diagnostic::error(
-                        "'break' used outside of a loop",
+                        format!("'{}' used outside of a loop", keyword),
                         stmt.span,
                     ));
-                };
-                self.merge_states(&mut frame.exits);
-                self.loops.push(frame);
-                Ok(true)
-            }
-            StmtKind::Continue => {
-                let Some(frame) = self.loops.last() else {
-                    return Err(Diagnostic::error(
-                        "'continue' used outside of a loop",
-                        stmt.span,
-                    ));
-                };
-                self.ensure_no_moved_in_loop(&frame.entry, stmt.span)?;
-                Ok(true)
+                }
+                Ok(())
             }
             StmtKind::Unsafe { body } => {
                 self.unsafe_depth += 1;
@@ -220,35 +220,18 @@ impl Checker {
                 branches,
                 else_body,
             } => {
-                let mut fallthrough = None;
                 for (cond, body) in branches {
                     self.check_condition(cond)?;
-                    // Both successors see moves made when evaluating this condition.
-                    let after_cond = self.snapshot_states();
-                    if !self.check_block(body)? {
-                        self.merge_fallthrough(&mut fallthrough);
-                    }
-                    self.restore_states(&after_cond);
+                    self.check_block(body)?;
                 }
                 if let Some(body) = else_body {
-                    if !self.check_block(body)? {
-                        self.merge_fallthrough(&mut fallthrough);
-                    }
-                } else {
-                    self.merge_fallthrough(&mut fallthrough);
+                    self.check_block(body)?;
                 }
-                if let Some(states) = fallthrough {
-                    self.restore_states(&states);
-                    Ok(false)
-                } else {
-                    Ok(true)
-                }
+                Ok(())
             }
             StmtKind::While { cond, body } => {
-                let entry = self.snapshot_states();
                 self.check_condition(cond)?;
-                self.check_loop_body(entry, body, stmt.span)?;
-                Ok(false)
+                self.check_loop_body(body)
             }
             StmtKind::For { var, iter, body } => {
                 let mut col_borrow_owner: Option<String> = None;
@@ -309,25 +292,27 @@ impl Checker {
                 self.info
                     .loop_elements
                     .insert(stmt.span.id, elem_ty.clone());
-                let pre_loop_states = self.snapshot_states();
                 self.push_scope();
+                if let Some(owner) = col_borrow_owner {
+                    self.retain_loan(&owner, false);
+                }
                 self.insert_var(
                     var.clone(),
                     VarInfo {
                         ty: elem_ty,
                         is_mut: false,
-                        state: OwnershipState::Owned,
+                        id: LocalId::default(),
                         shared_borrows: 0,
                         mut_borrowed: false,
-                        borrows_from: col_borrow_owner.map(|o| (o, false)),
+                        origin: Origin::Unknown,
                         has_captures: false,
                         is_borrowed_binding: false,
                     },
                 );
-                let res = self.check_loop_body(pre_loop_states, body, stmt.span);
+                let res = self.check_loop_body(body);
                 self.pop_scope();
                 res?;
-                Ok(false)
+                Ok(())
             }
             StmtKind::Match { scrutinee, arms } => {
                 if arms.is_empty() {
@@ -336,34 +321,23 @@ impl Checker {
                         stmt.span,
                     ));
                 }
+                self.moves.site = Some(scrutinee.span.id);
                 let scrut_ty = self.check_expr_borrow_read(scrutinee)?;
                 let exhaustive = self.is_match_exhaustive(&scrut_ty, arms);
                 if exhaustive {
                     self.info.exhaustive_matches.insert(stmt.span.id);
                 }
-                let base_snapshot = self.snapshot_states();
-                let mut fallthrough = (!exhaustive).then(|| base_snapshot.clone());
-
                 for arm in arms {
-                    self.restore_states(&base_snapshot);
                     self.push_scope();
                     self.bind_pattern(&arm.pattern, &scrut_ty, arm.span)?;
-                    let arm_div = self.check_block(&arm.body)?;
+                    self.check_block(&arm.body)?;
                     self.pop_scope();
-                    if !arm_div {
-                        self.merge_fallthrough(&mut fallthrough);
-                    }
                 }
-                if let Some(states) = fallthrough {
-                    self.restore_states(&states);
-                    Ok(false)
-                } else {
-                    Ok(true)
-                }
+                Ok(())
             }
             StmtKind::Expr(expr) => {
                 self.check_expr(expr, None)?;
-                Ok(false)
+                Ok(())
             }
         }
     }
@@ -440,10 +414,10 @@ impl Checker {
                     VarInfo {
                         ty: base_ty.clone(),
                         is_mut: false,
-                        state: OwnershipState::Owned,
+                        id: LocalId::default(),
                         shared_borrows: 0,
                         mut_borrowed: false,
-                        borrows_from: None,
+                        origin: Origin::Unknown,
                         has_captures: false,
                         is_borrowed_binding,
                     },
@@ -530,10 +504,10 @@ impl Checker {
             VarInfo {
                 ty,
                 is_mut: false,
-                state: OwnershipState::Owned,
+                id: LocalId::default(),
                 shared_borrows: 0,
                 mut_borrowed: false,
-                borrows_from: None,
+                origin: Origin::Unknown,
                 has_captures: false,
                 is_borrowed_binding,
             },
@@ -716,6 +690,28 @@ impl Checker {
 
         let val_ty = self.check_expr(value, Some(&target_ty))?;
         self.expect_or_coerce(&target_ty, &val_ty, value.span)?;
+        if self.expr_has_captures(value) {
+            return Err(Diagnostic::error(
+                "cannot assign a capturing closure to storage that may outlive its environment",
+                value.span,
+            ));
+        }
+        if self.stores_reference(&target_ty, &mut BTreeSet::new())
+            || (target_ty == Type::Str && !matches!(value.kind, ExprKind::Str(_)))
+        {
+            // A replacement loan would have to remain live in the destination
+            // scope on every path. Only rebinding to the same origin is proven.
+            let origin = self.borrow_origin(value);
+            let same = matches!(target, AssignTarget::Var(name) if self.lookup_var(name)
+                .is_some_and(|v| v.origin == origin && matches!(origin,Origin::Caller(_)|Origin::Static)));
+            if !same {
+                return Err(Diagnostic::error(
+                    "cannot assign a reference with a different or unknown lifetime",
+                    value.span,
+                )
+                .with_hint("introduce a new binding with let inside the borrow's scope"));
+            }
+        }
         if op != AssignOp::Assign && !target_ty.is_numeric() {
             return Err(Diagnostic::error(
                 format!(
@@ -728,10 +724,10 @@ impl Checker {
 
         if let AssignTarget::Var(name) = target {
             if op == AssignOp::Assign {
-                let has_cap = self.expr_has_captures(value);
                 if let Some(info) = self.lookup_var_mut(name) {
-                    info.state = OwnershipState::Owned;
-                    info.has_captures = has_cap;
+                    info.has_captures = false;
+                    let id = info.id;
+                    self.moves.initialize(id);
                 }
             }
         }
@@ -739,63 +735,16 @@ impl Checker {
     }
 
     fn check_condition(&mut self, cond: &Expr) -> Result<(), Diagnostic> {
+        self.moves.site = Some(cond.span.id);
         let ty = self.check_expr(cond, Some(&Type::Bool))?;
         self.expect_type(&Type::Bool, &ty, cond.span)
     }
 
-    fn merge_fallthrough(&self, states: &mut Option<MoveStates>) {
-        if let Some(merged) = states {
-            self.merge_states(merged);
-        } else {
-            *states = Some(self.snapshot_states());
-        }
-    }
-
-    fn check_loop_body(
-        &mut self,
-        entry: MoveStates,
-        body: &[Stmt],
-        span: Span,
-    ) -> Result<(), Diagnostic> {
-        let exits = self.snapshot_states();
-        self.loops.push(LoopStates { entry, exits });
+    fn check_loop_body(&mut self, body: &[Stmt]) -> Result<(), Diagnostic> {
+        self.loop_depth += 1;
         let result = self.check_block(body);
-        let frame = self.loops.pop().unwrap();
-        // Explicit continues were checked at their sites. A return never
-        // reaches the loop exit, and a break has its own exit state.
-        if !result? {
-            self.ensure_no_moved_in_loop(&frame.entry, span)?;
-        }
-        self.restore_states(&frame.exits);
-        Ok(())
-    }
-
-    pub(super) fn ensure_no_moved_in_loop(
-        &self,
-        pre_loop: &[HashMap<String, OwnershipState>],
-        span: Span,
-    ) -> Result<(), Diagnostic> {
-        for (scope, pre_scope) in self.scopes.iter().zip(pre_loop.iter()) {
-            for (name, pre_state) in pre_scope {
-                if *pre_state == OwnershipState::Owned {
-                    if let Some(var) = scope.get(name) {
-                        if let OwnershipState::Moved(mv) | OwnershipState::MaybeMoved(mv) =
-                            var.state
-                        {
-                            return Err(Diagnostic::error(
-                                format!(
-                                    "cannot move outer variable '{}' inside a loop (moved at line {})",
-                                    name, mv.line
-                                ),
-                                span,
-                            )
-                            .with_hint("clone or borrow the value inside the loop, or reassign it before the iteration ends"));
-                        }
-                    }
-                }
-            }
-        }
-        Ok(())
+        self.loop_depth -= 1;
+        result
     }
 
     pub(super) fn is_match_exhaustive(&self, scrut_ty: &Type, arms: &[MatchArm]) -> bool {

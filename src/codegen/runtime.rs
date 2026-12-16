@@ -29,289 +29,85 @@ impl<'a> Codegen<'a> {
             self.line("#include <math.h>");
         }
         if self.checked.needs_threads {
-            self.line("#ifdef _WIN32");
-            self.line("#ifndef WIN32_LEAN_AND_MEAN");
-            self.line("#define WIN32_LEAN_AND_MEAN");
-            self.line("#endif");
-            self.line("#include <windows.h>");
-            self.line("typedef HANDLE krypt_thread_t;");
-            self.line("typedef CRITICAL_SECTION krypt_mutex_t;");
-            self.line("typedef CONDITION_VARIABLE krypt_cond_t;");
-            self.line("typedef DWORD (WINAPI *krypt_thread_fn)(LPVOID);");
-            self.line(
-                "static void krypt_mutex_init(krypt_mutex_t* m) { InitializeCriticalSection(m); }",
-            );
-            self.line(
-                "static void krypt_mutex_destroy(krypt_mutex_t* m) { DeleteCriticalSection(m); }",
-            );
-            self.line(
-                "static void krypt_mutex_lock(krypt_mutex_t* m) { EnterCriticalSection(m); }",
-            );
-            self.line(
-                "static void krypt_mutex_unlock(krypt_mutex_t* m) { LeaveCriticalSection(m); }",
-            );
-            self.line(
-                "static void krypt_cond_init(krypt_cond_t* c) { InitializeConditionVariable(c); }",
-            );
-            self.line("static void krypt_cond_destroy(krypt_cond_t* c) { (void)c; }");
-            self.line("static void krypt_cond_wait(krypt_cond_t* c, krypt_mutex_t* m) { SleepConditionVariableCS(c, m, INFINITE); }");
-            self.line(
-                "static void krypt_cond_signal(krypt_cond_t* c) { WakeConditionVariable(c); }",
-            );
-            self.line("static void krypt_cond_broadcast(krypt_cond_t* c) { WakeAllConditionVariable(c); }");
-            self.line("static krypt_thread_t krypt_thread_create(krypt_thread_fn fn, void* arg) {");
-            self.line("    HANDLE h = CreateThread(NULL, 0, fn, arg, 0, NULL);");
-            self.line(
-                "    if (!h) { fprintf(stderr, \"panic: failed to create thread\\n\"); exit(1); }",
-            );
-            self.line("    return h;");
-            self.line("}");
-            self.line("static void krypt_thread_join(krypt_thread_t t) { WaitForSingleObject(t, INFINITE); CloseHandle(t); }");
-            self.line("#define KRYPT_THREAD_RET DWORD WINAPI");
-            self.line("#define KRYPT_THREAD_DONE return 0");
-            self.line("#else");
-            self.line("#include <pthread.h>");
-            self.line("typedef pthread_t krypt_thread_t;");
-            self.line("typedef pthread_mutex_t krypt_mutex_t;");
-            self.line("typedef pthread_cond_t krypt_cond_t;");
-            self.line("typedef void* (*krypt_thread_fn)(void*);");
-            self.line(
-                "static void krypt_mutex_init(krypt_mutex_t* m) { pthread_mutex_init(m, NULL); }",
-            );
-            self.line(
-                "static void krypt_mutex_destroy(krypt_mutex_t* m) { pthread_mutex_destroy(m); }",
-            );
-            self.line("static void krypt_mutex_lock(krypt_mutex_t* m) { pthread_mutex_lock(m); }");
-            self.line(
-                "static void krypt_mutex_unlock(krypt_mutex_t* m) { pthread_mutex_unlock(m); }",
-            );
-            self.line(
-                "static void krypt_cond_init(krypt_cond_t* c) { pthread_cond_init(c, NULL); }",
-            );
-            self.line(
-                "static void krypt_cond_destroy(krypt_cond_t* c) { pthread_cond_destroy(c); }",
-            );
-            self.line("static void krypt_cond_wait(krypt_cond_t* c, krypt_mutex_t* m) { pthread_cond_wait(c, m); }");
-            self.line("static void krypt_cond_signal(krypt_cond_t* c) { pthread_cond_signal(c); }");
-            self.line(
-                "static void krypt_cond_broadcast(krypt_cond_t* c) { pthread_cond_broadcast(c); }",
-            );
-            self.line("static krypt_thread_t krypt_thread_create(krypt_thread_fn fn, void* arg) {");
-            self.line("    pthread_t t;");
-            self.line("    if (pthread_create(&t, NULL, fn, arg) != 0) { fprintf(stderr, \"panic: failed to create thread\\n\"); exit(1); }");
-            self.line("    return t;");
-            self.line("}");
-            self.line("static void krypt_thread_join(krypt_thread_t t) { pthread_join(t, NULL); }");
-            self.line("#define KRYPT_THREAD_RET void*");
-            self.line("#define KRYPT_THREAD_DONE return NULL");
-            self.line("#endif");
+            self.line(include_str!("../../runtime/threads.h"));
         }
-        self.line("");
-        self.line("typedef struct {");
-        self.line("    char* data;");
-        self.line("    int64_t len;");
-        self.line("    int64_t cap;");
-        self.line("} KryptString;");
-        self.line("");
-        self.line("static KryptString krypt_string_from_len(const char* s, size_t n) {");
-        self.line("    char* buf = (char*)malloc(n + 1);");
-        self.line("    if (n > 0) memcpy(buf, s, n);");
-        self.line("    buf[n] = '\\0';");
-        self.line("    KryptString out = { buf, (int64_t)n, (int64_t)(n + 1) };");
-        self.line("    return out;");
-        self.line("}");
-        self.line("");
-        self.line("static KryptString krypt_string_from(const char* s) {");
-        self.line("    return krypt_string_from_len(s, strlen(s));");
-        self.line("}");
-        self.line("");
-        self.line("static KryptString krypt_string_clone(const KryptString* s) {");
-        self.line("    if (!s || !s->data) return krypt_string_from(\"\");");
-        self.line("    return krypt_string_from(s->data);");
-        self.line("}");
-        self.line("");
-        self.line("static void krypt_string_push_str(KryptString* s, const char* suffix) {");
-        self.line("    size_t add = strlen(suffix);");
-        self.line("    size_t needed = (size_t)s->len + add + 1;");
-        self.line("    if (needed > (size_t)s->cap) {");
-        self.line("        size_t new_cap = needed * 2;");
-        self.line("        s->data = (char*)realloc(s->data, new_cap);");
-        self.line("        s->cap = (int64_t)new_cap;");
-        self.line("    }");
-        self.line("    memcpy(s->data + s->len, suffix, add + 1);");
-        self.line("    s->len += (int64_t)add;");
-        self.line("}");
-        self.line("");
-        self.line("static void krypt_string_drop(KryptString* s) {");
-        self.line("    if (s && s->data) {");
-        self.line("        free(s->data);");
-        self.line("        s->data = NULL;");
-        self.line("        s->len = 0;");
-        self.line("        s->cap = 0;");
-        self.line("    }");
-        self.line("}");
-        self.line("");
-        self.line("static void krypt_assert(bool cond, const char* msg) {");
-        self.line("    if (!cond) {");
-        self.line("        fprintf(stderr, \"assertion failed: %s\\n\", msg);");
-        self.line("        exit(1);");
-        self.line("    }");
-        self.line("}");
-        self.line("");
-        self.line("static void krypt_bounds_check(int64_t idx, int64_t len) {");
-        self.line("    if (idx < 0 || idx >= len) {");
-        self.line("        fprintf(stderr, \"panic: index out of bounds (index %\" PRId64 \", len %\" PRId64 \")\\n\", idx, len);");
-        self.line("        exit(1);");
-        self.line("    }");
-        self.line("}");
-        self.line("");
-        self.line("static int krypt_argc = 0;");
-        self.line("static char** krypt_argv = NULL;");
-        self.line("");
-        self.line("static uint64_t krypt_hash_u64(uint64_t x) {");
-        self.line("    x ^= x >> 30;");
-        self.line("    x *= UINT64_C(0xbf58476d1ce4e5b9);");
-        self.line("    x ^= x >> 27;");
-        self.line("    x *= UINT64_C(0x94d049bb133111eb);");
-        self.line("    x ^= x >> 31;");
-        self.line("    return x;");
-        self.line("}");
-        self.line("");
-        self.line("static uint64_t krypt_hash_str(const char* s) {");
-        self.line("    uint64_t h = UINT64_C(14695981039346656037);");
-        self.line("    while (*s) {");
-        self.line("        h ^= (uint8_t)(*s++);");
-        self.line("        h *= UINT64_C(1099511628211);");
-        self.line("    }");
-        self.line("    return h;");
-        self.line("}");
-        self.line("");
-        self.line("static bool krypt_str_contains(const char* s, const char* sub) {");
-        self.line("    return strstr(s, sub) != NULL;");
-        self.line("}");
-        self.line("");
-        self.line("static bool krypt_str_starts_with(const char* s, const char* prefix) {");
-        self.line("    size_t plen = strlen(prefix);");
-        self.line("    return strncmp(s, prefix, plen) == 0;");
-        self.line("}");
-        self.line("");
-        self.line("static bool krypt_str_ends_with(const char* s, const char* suffix) {");
-        self.line("    size_t slen = strlen(s), suflen = strlen(suffix);");
-        self.line("    if (suflen > slen) return false;");
-        self.line("    return strcmp(s + slen - suflen, suffix) == 0;");
-        self.line("}");
-        self.line("");
-        self.line("static KryptString krypt_str_trim(const char* s) {");
-        self.line("    size_t start = 0, end = strlen(s);");
-        self.line("    while (start < end && (s[start] == ' ' || s[start] == '\\t' || s[start] == '\\n' || s[start] == '\\r')) start++;");
-        self.line("    while (end > start && (s[end - 1] == ' ' || s[end - 1] == '\\t' || s[end - 1] == '\\n' || s[end - 1] == '\\r')) end--;");
-        self.line("    return krypt_string_from_len(s + start, end - start);");
-        self.line("}");
-        self.line("");
-        self.line("static bool krypt_str_eq(const char* a, const char* b) {");
-        self.line("    if (a == b) return true;");
-        self.line("    if (!a || !b) return false;");
-        self.line("    return strcmp(a, b) == 0;");
-        self.line("}");
-        self.line("");
-        self.line("static const char* krypt_ref_str_data(const KryptString* s) {");
-        self.line("    return (s && s->data) ? s->data : \"\";");
-        self.line("}");
-        self.line("");
+        self.line(include_str!("../../runtime/core.h"));
         if self.checked.uses_ml {
-            self.emit_ml_core_runtime();
-        }
-    }
-
-    pub(super) fn emit_std_helpers(&mut self) {
-        if self.checked.std_modules.contains("fs") {
-            self.line("static bool krypt_fs_exists(const char* path) {");
-            self.line("    FILE* f = fopen(path, \"rb\");");
-            self.line("    if (f) { fclose(f); return true; }");
-            self.line("    return false;");
-            self.line("}");
-            self.line("");
-
+            self.line(include_str!("../../runtime/ml.h"));
             if self
                 .checked
                 .result_types
-                .contains(&(Type::OwnedString, Type::Str))
+                .contains(&(Type::Tensor, Type::Str))
+                || self.checked.result_types.contains(&(Type::Unit, Type::Str))
             {
-                let res_name =
-                    Type::Result(Box::new(Type::OwnedString), Box::new(Type::Str)).mangle_c_ident();
-                self.line(&format!(
-                    "static {} krypt_fs_read_to_string(const char* path) {{",
-                    res_name
-                ));
-                self.line(&format!("    {} out;", res_name));
-                self.line("    FILE* f = fopen(path, \"rb\");");
-                self.line("    if (!f) { out.is_ok = false; out.data.err = \"failed to open file\"; return out; }");
-                self.line("    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); out.is_ok = false; out.data.err = \"failed to seek file\"; return out; }");
-                self.line("    long sz = ftell(f);");
-                self.line("    if (sz < 0) { fclose(f); out.is_ok = false; out.data.err = \"failed to read file size\"; return out; }");
-                self.line("    rewind(f);");
-                self.line("    char* buf = (char*)malloc((size_t)sz + 1);");
-                self.line("    if (!buf) { fclose(f); out.is_ok = false; out.data.err = \"out of memory\"; return out; }");
-                self.line("    size_t n = fread(buf, 1, (size_t)sz, f);");
-                self.line("    fclose(f);");
-                self.line("    buf[n] = '\\0';");
-                self.line("    KryptString s = { buf, (int64_t)n, (int64_t)(n + 1) };");
-                self.line("    out.is_ok = true;");
-                self.line("    out.data.ok = s;");
-                self.line("    return out;");
-                self.line("}");
-                self.line("");
-            }
-
-            if self.checked.result_types.contains(&(Type::Unit, Type::Str)) {
-                let res_name =
-                    Type::Result(Box::new(Type::Unit), Box::new(Type::Str)).mangle_c_ident();
-                self.line(&format!(
-                    "static {} krypt_fs_write_file(const char* path, const char* content) {{",
-                    res_name
-                ));
-                self.line(&format!("    {} out;", res_name));
-                self.line("    FILE* f = fopen(path, \"wb\");");
-                self.line("    if (!f) { out.is_ok = false; out.data.err = \"failed to open file for writing\"; return out; }");
-                self.line("    size_t len = strlen(content);");
-                self.line("    size_t written = fwrite(content, 1, len, f);");
-                self.line("    fclose(f);");
-                self.line("    if (written != len) { out.is_ok = false; out.data.err = \"incomplete file write\"; return out; }");
-                self.line("    out.is_ok = true;");
-                self.line("    return out;");
-                self.line("}");
-                self.line("");
+                self.line(include_str!("../../runtime/tensor_io.h"));
             }
         }
+    }
 
-        if self.checked.std_modules.contains("io")
-            && self
-                .checked
-                .result_types
-                .contains(&(Type::OwnedString, Type::Str))
+    // The native function writes the success payload (if any) through an
+    // output pointer and returns a borrowed error string or NULL.
+    pub(super) fn emit_result_adapter(&mut self, result: &str, signature: &str, call: &str) {
+        self.line(&format!("static {result} {signature} {{"));
+        self.line(&format!("    {result} out = {{0}};"));
+        self.line(&format!("    const char* error = {call};"));
+        self.line("    out.is_ok = !error;");
+        self.line("    if (error) out.data.err = error;");
+        self.line("    return out;");
+        self.line("}");
+    }
+
+    pub(super) fn emit_std_helpers(&mut self) {
+        let modules = &self.checked.std_modules;
+        if modules.contains("fs") || modules.contains("io") || modules.contains("env") {
+            self.line(include_str!("../../runtime/krypt_rt_v1.h"));
+        }
+        if modules.contains("fs") {
+            self.line("static bool krypt_fs_exists(const char* path) { return krypt_rt_v1_exists(path); }");
+            if self.checked.result_types.contains(&(Type::Unit, Type::Str)) {
+                let result =
+                    Type::Result(Box::new(Type::Unit), Box::new(Type::Str)).mangle_c_ident();
+                self.emit_result_adapter(
+                    &result,
+                    "krypt_fs_write_file(const char* path, const char* content)",
+                    "krypt_rt_v1_write_file(path, content, strlen(content))",
+                );
+            }
+        }
+        if self
+            .checked
+            .result_types
+            .contains(&(Type::OwnedString, Type::Str))
         {
-            let res_name =
+            let result =
                 Type::Result(Box::new(Type::OwnedString), Box::new(Type::Str)).mangle_c_ident();
-            self.line(&format!("static {} krypt_io_read_line(void) {{", res_name));
-            self.line(&format!("    {} out;", res_name));
-            self.line("    size_t cap = 64, len = 0;");
-            self.line("    char* buf = (char*)malloc(cap);");
-            self.line("    if (!buf) { out.is_ok = false; out.data.err = \"out of memory\"; return out; }");
-            self.line("    int ch;");
-            self.line("    while ((ch = fgetc(stdin)) != EOF) {");
-            self.line("        if (ch == '\\n') break;");
-            self.line("        if (len + 2 >= cap) { cap *= 2; buf = (char*)realloc(buf, cap); }");
-            self.line("        buf[len++] = (char)ch;");
-            self.line("    }");
-            self.line("    if (ch == EOF && len == 0) { free(buf); out.is_ok = false; out.data.err = \"unexpected EOF\"; return out; }");
-            self.line("    if (len > 0 && buf[len - 1] == '\\r') len--;");
-            self.line("    buf[len] = '\\0';");
-            self.line("    KryptString s = { buf, (int64_t)len, (int64_t)cap };");
-            self.line("    out.is_ok = true;");
-            self.line("    out.data.ok = s;");
-            self.line("    return out;");
-            self.line("}");
-            self.line("");
+            for (module, signature, call) in [
+                (
+                    "fs",
+                    "krypt_fs_read_to_string(const char* path)",
+                    "krypt_rt_v1_read_file(path, &buf, &len)",
+                ),
+                (
+                    "io",
+                    "krypt_io_read_line(void)",
+                    "krypt_rt_v1_read_line(stdin, &buf, &len)",
+                ),
+            ] {
+                if !modules.contains(module) {
+                    continue;
+                }
+                self.line(&format!("static {result} {signature} {{"));
+                self.line(&format!("    {result} out = {{0}};"));
+                self.line("    char* buf; size_t len;");
+                self.line(&format!("    const char* error = {call};"));
+                self.line("    out.is_ok = !error;");
+                self.line("    if (error) out.data.err = error;");
+                self.line(
+                    "    else out.data.ok = (KryptString){buf, (int64_t)len, (int64_t)len + 1};",
+                );
+                self.line("    return out;");
+                self.line("}");
+            }
         }
 
         if self.checked.std_modules.contains("env") {
@@ -340,7 +136,7 @@ impl<'a> Codegen<'a> {
                     opt_name
                 ));
                 self.line(&format!("    {} out;", opt_name));
-                self.line("    const char* val = getenv(name);");
+                self.line("    const char* val = krypt_rt_v1_env(name);");
                 self.line("    if (!val) { out.is_some = false; return out; }");
                 self.line("    out.is_some = true;");
                 self.line("    out.value = krypt_string_from(val);");

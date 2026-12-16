@@ -1,6 +1,30 @@
 # 24. Built-In Machine Learning (`Tensor`, `Tape`/`Var`, `std.ml`)
 
-Krypt v0.4.0 includes a zero-dependency C99 tensor, data-pipeline, and reverse-mode automatic differentiation engine—no Python runtime or external C libraries needed.
+The current runtime uses dense two-dimensional `f64` tensors. The scalar type `f32` exists in Krypt, but tensor storage remains `f64`. Use `Tensor` operations for a forward pass and a `Tape` when you need gradients. Import `std.ml` for the dataset, metric and optimizer functions below.
+
+### One classification step
+
+The following program uses two rows of class scores. The first example belongs to class zero and the second to class one. Both are classified correctly. The loss is about `0.126928` because the logits still assign some probability to the other class.
+
+```krypt
+import std.ml
+
+def main() -> Result[(), str]:
+    let scores = Tensor.from_vec(2, 2, [2.0, 0.0, 0.0, 2.0])?
+    let labels = Tensor.from_vec(2, 1, [0.0, 1.0])?
+    let mut tape = Tape.new()
+    let logits = tape.param(&scores)
+    let targets = tape.input(&labels)
+    let loss = tape.cross_entropy_loss(logits, targets)
+    tape.backward(loss)
+    let gradient = tape.grad(logits)
+    println("loss = {}", tape.value(loss).at(0, 0))
+    println("accuracy = {}", std.ml.accuracy(&scores, &labels))
+    println("gradient[0, 0] = {}", gradient.at(0, 0))
+    return Ok(())
+```
+
+The gradient at `(0, 0)` is approximately `-0.0596015`. A gradient descent update would increase that correct class score.
 
 ### Dense 2D Matrices (`Tensor`)
 
@@ -19,7 +43,22 @@ Krypt v0.4.0 includes a zero-dependency C99 tensor, data-pipeline, and reverse-m
 
 ### Reverse-Mode Autograd (`Tape` & `Var`)
 
-Build dynamic computation graphs inside a `Tape`, call `.backward(loss)` to accumulate reverse-mode gradients, inspect tensors with `.value(v)` / `.grad(v)`, and update model weights with `.sgd_step(...)` or `std.ml.adam_step(...)`:
+A `Var` is a node index in a particular tape. Keep each handle with the tape that created it. An index from a different tape can refer to the wrong node even when the index is in range.
+
+| Operation | Behavior |
+|---|---|
+| `tape.input(&x)`, `tape.param(&w)` | Copy the tensor into the graph. Use `param` to request derivatives for a trainable value and `input` for fixed data. |
+| `add`, `sub`, `mul`, `matmul`, `add_bias` | Combine two handles and return a new `Var`. |
+| `relu`, `sigmoid`, `tanh` | Record an activation on one handle. |
+| `mse_loss`, `cross_entropy_loss` | Produce a scalar loss node. |
+| `backward(loss)` | Clears old gradients, seeds the loss with ones and propagates derivatives in reverse order. Contributions from multiple paths add within this pass. |
+| `zero_grad()` | Clears gradient buffers while retaining the graph. |
+| `value(v)`, `grad(v)` | Return owned copies. Repeated calls allocate additional tensor buffers. |
+| `sgd_step(&mut w, vw, lr)` | Applies the gradient from `vw` to the original parameter `w`. |
+
+Create a fresh tape inside each training iteration. The tape stores values and gradient buffers until it is dropped. Reusing one tape and repeatedly recording operations grows the graph. For evaluation, use tensor methods directly, for example `x.matmul(&weights).add_bias(&bias).tanh()`.
+
+The following training function uses Adam for the first weight matrix and SGD for the remaining parameters. Keep the Adam moment buffers outside the loop. Run [ml_training.kr](https://github.com/syedaakibhossain-prog/KRYPT/blob/main/examples/ml_training.kr) for the complete program with progress output.
 
 ```krypt
 import std.ml
@@ -61,7 +100,7 @@ def train_xor() -> Result[(), str]:
 
 ### Cross-entropy loss
 
-Use `tape.cross_entropy_loss(logits, targets)` with raw, finite logits of shape `N x C`, where `N > 0` and `C >= 2`. Pass targets through `tape.input`. Choose one of two layouts.
+Use `tape.cross_entropy_loss(logits, targets)` with raw, finite logits of shape `N x C`, where `N > 0` and `C >= 2`. Pass targets through `tape.input`. Applying `softmax` before this loss changes the objective because the loss normalizes its input internally. Choose one of two layouts.
 
 - An `N x 1` column contains integer class indices from `0` through `C - 1`.
 - An `N x C` matrix contains finite probabilities in `[0, 1]`. Each row must sum to one within `1e-6`. Both one-hot and soft labels work.
@@ -70,7 +109,7 @@ The loss averages over rows. It uses shifted logits to keep large prediction err
 
 ### Dataset Loading & Preprocessing (`std.ml`)
 
-Import `import std.ml` to access CSV dataset ingestion, normalization, evaluation metrics, and Adam optimization:
+Add `import std.ml` in the file that calls these functions.
 
 | Function | Signature | Description |
 |----------|-----------|-------------|
@@ -82,3 +121,18 @@ Import `import std.ml` to access CSV dataset ingestion, normalization, evaluatio
 | `std.ml.mse(pred, target)` | `(&Tensor, &Tensor) -> f64` | Computes Mean Squared Error |
 | `std.ml.accuracy(logits, targets)` | `(&Tensor, &Tensor) -> f64` | Computes classification accuracy (supports binary `Nx1`, class-index `Nx1`, or one-hot `NxC`) |
 | `std.ml.adam_step(&mut param, grad, &mut m, &mut v, lr, step)` | `(&mut Tensor, &Tensor, &mut Tensor, &mut Tensor, f64, i64)` | Bias-corrected Adam update. Start step at 1 and use a finite nonnegative learning rate. |
+
+### Data and model checks
+
+- `load_csv` reads rectangular numeric rows and skips blank lines. With `has_header = true` it skips the first nonblank row. Quoted fields and categorical values require preprocessing.
+- Use the same ratio and row order for features and labels. `slice_train` and `slice_test` split consecutive rows without shuffling. Use a finite ratio from `0.0` through `1.0`.
+- `standardize` and `minmax_scale` compute statistics on the supplied tensor and mutate it. For reproducible evaluation, preserve the training transformation and apply it to test samples. Fitting the transformation separately to test data changes the feature scale.
+- For one-column binary predictions, `accuracy` thresholds both predictions and targets at `0.5`. Use sigmoid probabilities. For multiple classes, it compares row maxima to the class index or the target row's maximum. Ties select the first maximum.
+- Keep each Adam parameter, gradient and pair of moment buffers the same shape. Initialize both moments to zero and increment the step once per update.
+- File I/O, `Tensor.from_vec` and `reshape` report errors through `Result`. Invalid matrix products, out-of-bounds indexing and invalid cross-entropy inputs terminate the generated program. The `?` operator only propagates `Result` or `Option` failures.
+
+### Saving and restoring tensors
+
+`weights.save("weights.ktensor")?` writes one tensor. Read it with `let weights = Tensor.load("weights.ktensor")?` inside a function returning a compatible `Result`. The current `KTENSOR1` format stores an eight-byte header, two native-order `i64` dimensions and row-major `f64` values. Use matching platforms and check shapes after loading.
+
+To reproduce a model, keep the network definition, feature scaling and class order alongside all weight and bias files. To resume Adam training, also save the moment tensors and record the update count. A tensor file alone contains none of that additional state.

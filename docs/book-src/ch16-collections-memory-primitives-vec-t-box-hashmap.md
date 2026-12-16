@@ -21,9 +21,36 @@ def main():
     let borrowed = nums.at(1)    # Returns &T (works even when T is non-Copy like String!)
 ```
 
-> **Important (`[i]` vs `.at(i)`):** Direct indexing `v[i]` copies the element, so it works for `Copy` elements (`i64`, `bool`, `str`, `&T`). For `Vec[String]` or `Vec[MyStruct]`, use `v.at(i)` to get a safe `&String` / `&MyStruct` borrow without moving out of the vector!
+### Choosing an element access method
 
-### `&[T]` — Borrowed Slices
+| Expression | Result | Element requirement | Out of bounds |
+|---|---|---|---|
+| `items[i]` as a value | `T` | `Copy` | Runtime error |
+| `items.get(i)` | `Option[T]` | `Copy` | `None` |
+| `items.at(i)` | `&T` | Any element type | Runtime error |
+
+A `Task` with an owned `String` moves by default. Borrow it with `at` to read the title. If the index comes from user input, check it against `0` and `items.len()` before calling `at`.
+
+```krypt
+struct Task:
+    title: String
+
+def print_tasks(items: &[Task]):
+    for i in 0..items.len():
+        let task = items.at(i)
+        println("{}", task.title.as_str())
+
+def main():
+    let mut tasks: Vec[Task] = Vec.new()
+    tasks.push(Task(title: String.from("Check the compiler")))
+    print_tasks(&tasks)
+    tasks.push(Task(title: String.from("Run the tests")))
+    println("tasks = {}", tasks.len())
+```
+
+The loan ends when `print_tasks` returns, so the caller can push another task. Borrowing an indexed expression with `&items[i]` can still trigger an index-move diagnostic for a non-`Copy` element. Use `items.at(i)` directly.
+
+### `&[T]` borrowed slices
 
 A slice `&[T]` is a lightweight, non-owning `{ ptr, len }` view over contiguous elements in a `Vec[T]`. Functions taking `&[T]` can read any vector without copying or taking ownership:
 
