@@ -42,7 +42,7 @@ struct Codegen<'a> {
     var_scopes: Vec<HashMap<String, String>>,
     loop_scope_depths: Vec<usize>,
     variant_to_enum: HashMap<String, String>,
-    cur_info: FnTypeInfo,
+    cur_info: Option<&'a FnTypeInfo>,
     current_return: Type,
 }
 
@@ -57,7 +57,7 @@ impl<'a> Codegen<'a> {
             var_scopes: Vec::new(),
             loop_scope_depths: Vec::new(),
             variant_to_enum: HashMap::new(),
-            cur_info: FnTypeInfo::default(),
+            cur_info: None,
             current_return: Type::Unit,
         };
         for (ename, einfo) in &checked.enums {
@@ -126,11 +126,16 @@ impl<'a> Codegen<'a> {
         }
     }
 
-    fn expr_type(&self, expr: &Expr) -> Type {
+    fn info(&self) -> &'a FnTypeInfo {
         self.cur_info
+            .expect("expression emission needs a checked body")
+    }
+
+    fn expr_type(&self, expr: &Expr) -> Type {
+        self.info()
             .expr_types
-            .get(&(expr.span.start, expr.span.end))
-            .cloned()
+            .get(&expr.span.id)
+            .map(|n| n.ty.clone())
             .unwrap_or(Type::Unit)
     }
 }

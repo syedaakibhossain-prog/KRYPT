@@ -379,9 +379,14 @@ static void krypt_drop_Tape(KryptTape* tape) {
     tape->cap = 0;
 }
 
+static bool krypt_tensor_valid_shape(int64_t rows, int64_t cols) {
+    return rows >= 0 && cols >= 0 && (cols == 0 || rows <= INT64_MAX / cols)
+        && (uint64_t)(rows * cols) <= SIZE_MAX / sizeof(double);
+}
+
 static KryptTensor krypt_tensor_zeros(int64_t rows, int64_t cols) {
-    if (rows < 0 || cols < 0) {
-        fprintf(stderr, "panic: negative Tensor shape (%" PRId64 "x%" PRId64 ")\n", rows, cols);
+    if (!krypt_tensor_valid_shape(rows, cols)) {
+        fprintf(stderr, "panic: invalid Tensor shape (%" PRId64 "x%" PRId64 ")\n", rows, cols);
         exit(1);
     }
     int64_t len = rows * cols;
@@ -688,8 +693,20 @@ static double krypt_ml_mse(const KryptTensor* pred, const KryptTensor* target) {
     return s / (double)pred->len;
 }
 
+static int64_t krypt_ml_class_index(double label, int64_t classes) {
+    if (!isfinite(label) || label < 0.0 || label >= (double)classes || floor(label) != label) {
+        fprintf(stderr, "panic: invalid target class index\n");
+        exit(1);
+    }
+    return (int64_t)label;
+}
+
 static double krypt_ml_accuracy(const KryptTensor* logits, const KryptTensor* targets) {
-    if (logits->rows == 0 || logits->rows != targets->rows) return 0.0;
+    if (logits->rows == 0 || logits->cols == 0 || logits->rows != targets->rows ||
+        (targets->cols != 1 && targets->cols != logits->cols)) {
+        fprintf(stderr, "panic: accuracy shape mismatch\n");
+        exit(1);
+    }
     int64_t correct = 0;
     for (int64_t r = 0; r < logits->rows; r++) {
         if (logits->cols == 1 && targets->cols == 1) {
@@ -705,7 +722,7 @@ static double krypt_ml_accuracy(const KryptTensor* logits, const KryptTensor* ta
             }
             int64_t t_arg = 0;
             if (targets->cols == 1) {
-                t_arg = (int64_t)(targets->data[r] + 0.5);
+                t_arg = krypt_ml_class_index(targets->data[r], logits->cols);
             } else {
                 double t_best = targets->data[r * targets->cols];
                 for (int64_t c = 1; c < targets->cols; c++) {
@@ -724,7 +741,11 @@ static void krypt_ml_adam_step(KryptTensor* param, const KryptTensor* grad, Kryp
     krypt_check_same_shape("adam_step_m", param, m);
     krypt_check_same_shape("adam_step_v", param, v);
     double b1 = 0.9, b2 = 0.999, eps = 1e-8;
-    double t = step < 1 ? 1.0 : (double)step;
+    if (step < 1 || !isfinite(lr) || lr < 0.0) {
+        fprintf(stderr, "panic: adam_step requires a positive step and finite nonnegative learning rate\n");
+        exit(1);
+    }
+    double t = (double)step;
     double bc1 = 1.0 - pow(b1, t);
     double bc2 = 1.0 - pow(b2, t);
     for (int64_t i = 0; i < param->len; i++) {
@@ -831,27 +852,47 @@ static KryptVar krypt_tape_ce_loss(KryptTape* tape, KryptVar logits_v, KryptVar 
     krypt_tape_chkvar(tape, targets_v);
     const KryptTensor* logits = &tape->nodes[logits_v].val;
     const KryptTensor* targets = &tape->nodes[targets_v].val;
-    if (logits->rows != targets->rows || logits->rows == 0 || (targets->cols != 1 && targets->cols != logits->cols)) {
+    if (logits->rows != targets->rows || logits->rows == 0 || logits->cols < 2 ||
+        (targets->cols != 1 && targets->cols != logits->cols)) {
         fprintf(stderr, "panic: Tape.cross_entropy_loss shape mismatch\n");
         exit(1);
     }
-    KryptTensor probs = krypt_tensor_softmax(logits);
+    KryptTensor probs = krypt_tensor_zeros(logits->rows, logits->cols);
     double total = 0.0;
     for (int64_t r = 0; r < logits->rows; r++) {
-        if (targets->cols == 1 && logits->cols > 1) {
-            int64_t cls = (int64_t)(targets->data[r] + 0.5);
-            if (cls >= 0 && cls < logits->cols) {
-                double p = probs.data[r * probs.cols + cls];
-                total -= log(p > 1e-12 ? p : 1e-12);
+        int64_t base = r * logits->cols;
+        double mx = logits->data[base];
+        for (int64_t c = 0; c < logits->cols; c++) {
+            double x = logits->data[base + c];
+            if (!isfinite(x)) {
+                fprintf(stderr, "panic: non-finite cross-entropy logit\n");
+                exit(1);
             }
-        } else {
-            for (int64_t c = 0; c < logits->cols; c++) {
-                double tval = targets->data[r * targets->cols + c];
-                if (tval > 0.0) {
-                    double p = probs.data[r * probs.cols + c];
-                    total -= tval * log(p > 1e-12 ? p : 1e-12);
-                }
+            if (x > mx) mx = x;
+        }
+        double sum = 0.0;
+        for (int64_t c = 0; c < logits->cols; c++) {
+            double e = exp(logits->data[base + c] - mx);
+            probs.data[base + c] = e;
+            sum += e;
+        }
+        // Evaluate log-softmax from shifted logits, even if exp underflows.
+        double log_sum = log(sum);
+        int64_t cls = targets->cols == 1 ? krypt_ml_class_index(targets->data[r], logits->cols) : -1;
+        double mass = 0.0;
+        for (int64_t c = 0; c < logits->cols; c++) {
+            double y = cls >= 0 ? (double)(c == cls) : targets->data[base + c];
+            if (!isfinite(y) || y < 0.0 || y > 1.0) {
+                fprintf(stderr, "panic: invalid cross-entropy target probability\n");
+                exit(1);
             }
+            mass += y;
+            if (y > 0.0) total += y * ((mx - logits->data[base + c]) + log_sum);
+            probs.data[base + c] /= sum;
+        }
+        if (fabs(mass - 1.0) > 1e-6) {
+            fprintf(stderr, "panic: cross-entropy target row must sum to one\n");
+            exit(1);
         }
     }
     KryptTensor val = krypt_tensor_zeros(1, 1);
@@ -961,15 +1002,17 @@ static void krypt_tape_backward(KryptTape* tape, KryptVar loss) {
             double inv_n = (probs->rows > 0) ? (dout[0] / (double)probs->rows) : 0.0;
             for (int64_t r = 0; r < probs->rows; r++) {
                 if (targets->cols == 1 && probs->cols > 1) {
-                    int64_t cls = (int64_t)(targets->data[r] + 0.5);
+                    int64_t cls = (int64_t)targets->data[r];
                     for (int64_t c = 0; c < probs->cols; c++) {
                         double tval = (c == cls) ? 1.0 : 0.0;
                         ga[r * probs->cols + c] += inv_n * (probs->data[r * probs->cols + c] - tval);
                     }
                 } else {
+                    int64_t base = r * probs->cols;
+                    double mass = 0.0;
+                    for (int64_t c = 0; c < probs->cols; c++) mass += targets->data[base + c];
                     for (int64_t c = 0; c < probs->cols; c++) {
-                        double tval = targets->data[r * targets->cols + c];
-                        ga[r * probs->cols + c] += inv_n * (probs->data[r * probs->cols + c] - tval);
+                        ga[base + c] += inv_n * (mass * probs->data[base + c] - targets->data[base + c]);
                     }
                 }
             }
@@ -1031,7 +1074,9 @@ static KryptTensor krypt_tape_grad(const KryptTape* tape, KryptVar v) {
                 rname, vf64
             ));
             self.line(&format!("    {} out;", rname));
-            self.line("    if (rows < 0 || cols < 0 || rows * cols != data->len) {");
+            self.line(
+                "    if (!krypt_tensor_valid_shape(rows, cols) || rows * cols != data->len) {",
+            );
             self.line("        out.is_ok = false; out.data.err = \"Tensor.from_vec: shape does not match data length\"; return out;");
             self.line("    }");
             self.line("    KryptTensor t = krypt_tensor_zeros(rows, cols);");
@@ -1050,7 +1095,7 @@ static KryptTensor krypt_tape_grad(const KryptTape* tape, KryptVar v) {
                 rname
             ));
             self.line(&format!("    {} out;", rname));
-            self.line("    if (rows < 0 || cols < 0 || rows * cols != t->len) {");
+            self.line("    if (!krypt_tensor_valid_shape(rows, cols) || rows * cols != t->len) {");
             self.line("        out.is_ok = false; out.data.err = \"Tensor.reshape: total element count mismatch\"; return out;");
             self.line("    }");
             self.line("    KryptTensor nt = krypt_tensor_clone(t);");
@@ -1072,7 +1117,7 @@ static KryptTensor krypt_tape_grad(const KryptTape* tape, KryptVar v) {
             self.line("    }");
             self.line("    int64_t dims[2] = {0, 0};");
             self.line(
-                "    if (fread(dims, sizeof(int64_t), 2, f) != 2 || dims[0] < 0 || dims[1] < 0) {",
+                "    if (fread(dims, sizeof(int64_t), 2, f) != 2 || !krypt_tensor_valid_shape(dims[0], dims[1])) {",
             );
             self.line("        fclose(f); out.is_ok = false; out.data.err = \"corrupt tensor dimensions\"; return out;");
             self.line("    }");

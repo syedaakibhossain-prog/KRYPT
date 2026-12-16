@@ -103,7 +103,7 @@ impl<'a> Codegen<'a> {
         }
     }
 
-    pub(super) fn emit_spawn_def(&mut self, sp: &crate::checker::SpawnDef) {
+    pub(super) fn emit_spawn_def(&mut self, sp: &'a crate::checker::SpawnDef) {
         use crate::checker::SpawnCaptureKind;
         let jname = Type::JoinHandle(Box::new(sp.result_ty.clone())).mangle_c_ident();
 
@@ -125,7 +125,7 @@ impl<'a> Codegen<'a> {
         let saved_var_scopes = std::mem::take(&mut self.var_scopes);
         let saved_scopes = std::mem::take(&mut self.owned_scopes);
         let saved_loops = std::mem::take(&mut self.loop_scope_depths);
-        let saved_info = std::mem::replace(&mut self.cur_info, sp.info.clone());
+        let saved_info = self.cur_info.replace(&sp.info);
         let saved_ret = std::mem::replace(&mut self.current_return, sp.result_ty.clone());
 
         self.var_scopes.push(HashMap::new());
@@ -204,7 +204,7 @@ impl<'a> Codegen<'a> {
         self.var_scopes = saved_var_scopes;
     }
 
-    pub(super) fn emit_closure_def(&mut self, clos: &crate::checker::ClosureDef) {
+    pub(super) fn emit_closure_def(&mut self, clos: &'a crate::checker::ClosureDef) {
         if !clos.captures.is_empty() {
             self.line("typedef struct {");
             self.indent += 1;
@@ -253,7 +253,7 @@ impl<'a> Codegen<'a> {
             }
         }
 
-        let saved_info = std::mem::replace(&mut self.cur_info, clos.info.clone());
+        let saved_info = self.cur_info.replace(&clos.info);
         let saved_ret = std::mem::replace(&mut self.current_return, clos.return_type.clone());
         let saved_scopes = std::mem::take(&mut self.owned_scopes);
         let saved_loops = std::mem::take(&mut self.loop_scope_depths);
@@ -287,8 +287,8 @@ impl<'a> Codegen<'a> {
         self.line("");
     }
 
-    pub(super) fn emit_mono_fn(&mut self, mf: &MonoFn) {
-        self.cur_info = mf.info.clone();
+    pub(super) fn emit_mono_fn(&mut self, mf: &'a MonoFn) {
+        self.cur_info = Some(&mf.info);
         self.current_return = mf.sig.return_type.clone();
         self.line(&format!("{} {{", mono_fn_signature_c(mf)));
         self.indent += 1;

@@ -1,4 +1,4 @@
-# Krypt (`kryptc` v0.4.0)
+# Krypt (`kryptc` v0.5.0 development)
 
 A systems programming language inspired by **Rust** (ownership, simplified borrowing, algebraic data types, traits, generics, structured concurrency, unsafe FFI, zero GC) and **Python** (indentation-based blocks, `def`, clean syntax, readable types, built-in machine learning & tensors).
 
@@ -81,7 +81,7 @@ Install the `.vsix` extension (syntax highlighting, live `kryptc lsp` diagnostic
 
 ## Documentation & Layout
 
-- [`docs.md`](docs.md) — Complete Krypt v0.4.0 Language Documentation
+- [`docs.md`](docs.md) — Krypt Language Documentation
 - [`docs/SPEC.md`](docs/SPEC.md) — Language specification & design notes
 - [`src/`](src/) — Lexer, parser, formatter (`fmt`), LSP server (`lsp`), module loader, `krypt.toml` manifest runner, type/trait/`dyn Trait`/generic/borrow/concurrency/ML checker, and C99 codegen
 - [`examples/`](examples/) — Single-file (`hello.kr`, `ownership.kr`, `shapes.kr`, `v02_showcase.kr`, `file_tool.kr`, `hashmap_and_tests.kr`, `closures_and_hof.kr`, `dyn_traits.kr`, `parallel_demo.kr`, `ml_training.kr`) and multi-file (`modules_demo/`) examples

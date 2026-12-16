@@ -6,11 +6,7 @@ use super::*;
 impl<'a> Codegen<'a> {
     pub(super) fn emit_expr(&mut self, expr: &Expr) -> String {
         let raw = self.emit_expr_inner(expr);
-        if let Some((trait_name, type_key)) = self
-            .cur_info
-            .dyn_coercions
-            .get(&(expr.span.start, expr.span.end))
-            .cloned()
+        if let Some((trait_name, type_key)) = self.info().dyn_coercions.get(&expr.span.id).cloned()
         {
             let tsan = sanitize_c_ident(&trait_name);
             let ksan = sanitize_c_ident(&type_key);
@@ -62,9 +58,9 @@ impl<'a> Codegen<'a> {
                     return tmp;
                 }
                 if let Some(ename) = self
-                    .cur_info
+                    .info()
                     .enum_variant_types
-                    .get(&(expr.span.start, expr.span.end))
+                    .get(&expr.span.id)
                     .cloned()
                     .or_else(|| self.variant_to_enum.get(name).cloned())
                 {
@@ -76,12 +72,7 @@ impl<'a> Codegen<'a> {
                         return tmp;
                     }
                 }
-                if let Some(fn_name) = self
-                    .cur_info
-                    .fn_value_refs
-                    .get(&(expr.span.start, expr.span.end))
-                    .cloned()
-                {
+                if let Some(fn_name) = self.info().fn_value_refs.get(&expr.span.id).cloned() {
                     let fty = self.expr_type(expr);
                     let tmp = self.fresh_tmp("fn");
                     self.line(&format!("{} {};", c_type(&fty), tmp));
@@ -275,9 +266,9 @@ impl<'a> Codegen<'a> {
             ExprKind::Closure { .. } => {
                 let fty = self.expr_type(expr);
                 let cname = self
-                    .cur_info
+                    .info()
                     .closure_ids
-                    .get(&(expr.span.start, expr.span.end))
+                    .get(&expr.span.id)
                     .cloned()
                     .unwrap_or_default();
                 let caps = self
@@ -313,9 +304,9 @@ impl<'a> Codegen<'a> {
                 let jh_ty = self.expr_type(expr);
                 let jname = jh_ty.mangle_c_ident();
                 let cname = self
-                    .cur_info
+                    .info()
                     .spawn_ids
-                    .get(&(expr.span.start, expr.span.end))
+                    .get(&expr.span.id)
                     .cloned()
                     .unwrap_or_default();
                 let caps = self
@@ -360,9 +351,9 @@ impl<'a> Codegen<'a> {
             }
             ExprKind::StructInit { name, fields, .. } => {
                 let sname = self
-                    .cur_info
+                    .info()
                     .struct_init_names
-                    .get(&(expr.span.start, expr.span.end))
+                    .get(&expr.span.id)
                     .cloned()
                     .unwrap_or_else(|| name.clone());
                 let c_sname = c_ident(&sname);
@@ -375,12 +366,7 @@ impl<'a> Codegen<'a> {
                 tmp
             }
             ExprKind::Field { object, field } => {
-                if let Some(ename) = self
-                    .cur_info
-                    .enum_variant_types
-                    .get(&(expr.span.start, expr.span.end))
-                    .cloned()
-                {
+                if let Some(ename) = self.info().enum_variant_types.get(&expr.span.id).cloned() {
                     let c_ename = c_ident(&ename);
                     let tmp = self.fresh_tmp("var");
                     self.line(&format!("{} {};", c_ename, tmp));
@@ -414,12 +400,7 @@ impl<'a> Codegen<'a> {
     }
 
     pub(super) fn emit_call(&mut self, full_expr: &Expr, callee: &Expr, args: &[Expr]) -> String {
-        if let Some(target) = self
-            .cur_info
-            .call_targets
-            .get(&(full_expr.span.start, full_expr.span.end))
-            .cloned()
-        {
+        if let Some(target) = self.info().call_targets.get(&full_expr.span.id).cloned() {
             match target {
                 CallTarget::Direct(cname) => {
                     let arg_strs: Vec<String> = args.iter().map(|a| self.emit_expr(a)).collect();
@@ -532,12 +513,7 @@ impl<'a> Codegen<'a> {
         _method: &str,
         args: &[Expr],
     ) -> String {
-        if let Some(target) = self
-            .cur_info
-            .call_targets
-            .get(&(full_expr.span.start, full_expr.span.end))
-            .cloned()
-        {
+        if let Some(target) = self.info().call_targets.get(&full_expr.span.id).cloned() {
             match target {
                 CallTarget::Direct(cname) => {
                     let arg_strs: Vec<String> = args.iter().map(|a| self.emit_expr(a)).collect();

@@ -1,4 +1,4 @@
-# The Krypt Programming Language — Official Documentation (v0.4.0)
+# The Krypt Programming Language — Official Documentation (v0.5.0)
 
 Welcome to **Krypt** (`.kr`) — a statically typed, compiled systems programming language that pairs **Python's clean, indentation-based syntax** with **Rust's ownership, simplified borrowing, algebraic data types, traits, and zero-garbage-collector memory safety**.
 
@@ -746,9 +746,11 @@ if cond:
 # println("{}", s)  # ERROR: 's' may have been moved
 ```
 
-### 5. No Dangling References
+At each `continue` and at the end of an iteration, any outer value owned on entry must be available again. Reassign a moved mutable binding before the next iteration. A move followed by `break` can leave the value unavailable after the loop. A loop might run zero times, so assignment inside a loop alone cannot restore a value moved before the loop.
 
-Returning a reference to a function-local variable is always rejected because the local stack frame disappears when the function returns:
+### 5. Returning references
+
+A function cannot return a reference to its local stack storage. For example, this fails to compile.
 
 ```krypt
 def bad_ref() -> &i64:
@@ -757,6 +759,10 @@ def bad_ref() -> &i64:
 ```
 
 Instead, return the owned value directly (`def good() -> i64: return 42`).
+
+In v0.4.1 the checker conservatively rejects returns of references, slices and aggregates that store them when it cannot prove their origin. You can forward an immutable parameter binding of reference or slice type directly. Assigning that parameter to a local alias and returning the alias can still be rejected. The checker also permits a literal `None` for an optional reference.
+
+A slice declared with `let view: &[i64] = &xs` keeps `xs` borrowed until the binding leaves scope. Use a nested block when you need to modify the vector afterward.
 
 ### 6. Deterministic RAII Drop
 
@@ -1400,9 +1406,11 @@ def main() -> i64:
 - [`examples/ml_training.kr`](examples/ml_training.kr) — Built-in `Tensor`, reverse-mode autograd `Tape`, Adam/SGD training, and `.accuracy()`
 - [`examples/modules_demo/`](examples/modules_demo/) — Multi-file `import` + `krypt.toml` project
 
-### Planned Roadmap (Beyond v0.4.0)
+### Compiler roadmap
 
-- **v0.5**: Direct native backend option (Cranelift / LLVM) alongside C99 output and macro system.
+- **v0.4.1** tightened loop ownership checks, reference returns and ML input validation.
+- **v0.5.0** introduces file and node IDs, typed statements and control-flow graphs for return checking. The compiler still emits C99.
+- **v0.6.0** will focus on ownership across control-flow edges, reference origins and explicit cleanup.
 
 ---
 
@@ -1567,6 +1575,15 @@ def train_xor() -> Result[(), str]:
     return Ok(())
 ```
 
+### Cross-entropy loss
+
+Use `tape.cross_entropy_loss(logits, targets)` with raw, finite logits of shape `N x C`, where `N > 0` and `C >= 2`. Pass targets through `tape.input`. Choose one of two layouts.
+
+- An `N x 1` column contains integer class indices from `0` through `C - 1`.
+- An `N x C` matrix contains finite probabilities in `[0, 1]`. Each row must sum to one within `1e-6`. Both one-hot and soft labels work.
+
+The loss averages over rows. It uses shifted logits to keep large prediction errors visible. Invalid labels and shapes cause a runtime error before backpropagation. For example, logits `[1000, -1000]` with class index `1` give a loss of approximately `2000`.
+
 ### Dataset Loading & Preprocessing (`std.ml`)
 
 Import `import std.ml` to access CSV dataset ingestion, normalization, evaluation metrics, and Adam optimization:
@@ -1580,4 +1597,4 @@ Import `import std.ml` to access CSV dataset ingestion, normalization, evaluatio
 | `std.ml.minmax_scale(&mut data)` | `(&mut Tensor)` | Scales each column in place to `[0, 1]` |
 | `std.ml.mse(pred, target)` | `(&Tensor, &Tensor) -> f64` | Computes Mean Squared Error |
 | `std.ml.accuracy(logits, targets)` | `(&Tensor, &Tensor) -> f64` | Computes classification accuracy (supports binary `Nx1`, class-index `Nx1`, or one-hot `NxC`) |
-| `std.ml.adam_step(&mut param, grad, &mut m, &mut v, lr, step)` | `(&mut Tensor, &Tensor, &mut Tensor, &mut Tensor, f64, i64)` | Bias-corrected Adam optimizer step |
+| `std.ml.adam_step(&mut param, grad, &mut m, &mut v, lr, step)` | `(&mut Tensor, &Tensor, &mut Tensor, &mut Tensor, f64, i64)` | Bias-corrected Adam update. Start step at 1 and use a finite nonnegative learning rate. |

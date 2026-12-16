@@ -5,16 +5,26 @@ use std::path::{Path, PathBuf};
 use crate::ast::{Item, Module};
 use crate::lexer;
 use crate::parser;
-use crate::span::Diagnostic;
+use crate::source::{FileId, SourceFile, SourceMap};
+use crate::span::{Diagnostic, Span};
+use std::sync::Arc;
 
 #[derive(Debug)]
 pub struct LoadError {
     pub filename: String,
     pub source: String,
     pub diagnostic: Diagnostic,
+    pub entry_import: Option<Span>,
 }
 
 impl LoadError {
+    pub(crate) fn for_entry(self) -> Diagnostic {
+        match self.entry_import {
+            Some(import) => self.diagnostic.at_import(&self.filename, import),
+            None => self.diagnostic,
+        }
+    }
+
     pub fn render(&self) -> String {
         if self.source.is_empty() {
             format!("error: {}: {}\n", self.filename, self.diagnostic.message)
@@ -27,7 +37,8 @@ impl LoadError {
 #[derive(Debug)]
 pub struct LoadedProgram {
     pub entry_filename: String,
-    pub entry_source: String,
+    pub entry_source: Arc<str>,
+    pub sources: SourceMap,
     pub module: Module,
     pub module_aliases: BTreeSet<String>,
 }
@@ -48,6 +59,7 @@ fn load_program_inner(
     override_entry_source: Option<&str>,
 ) -> Result<LoadedProgram, LoadError> {
     let canonical_entry = fs::canonicalize(entry_path).map_err(|e| LoadError {
+        entry_import: None,
         filename: entry_path.display().to_string(),
         source: String::new(),
         diagnostic: Diagnostic::error(
@@ -56,144 +68,133 @@ fn load_program_inner(
         ),
     })?;
 
-    let entry_source = match override_entry_source {
-        Some(src) => src.to_string(),
-        None => fs::read_to_string(&canonical_entry).map_err(|e| LoadError {
-            filename: entry_path.display().to_string(),
-            source: String::new(),
-            diagnostic: Diagnostic::error(
-                format!("failed to read '{}': {}", entry_path.display(), e),
-                Default::default(),
-            ),
-        })?,
-    };
-
     let root_dir = canonical_entry
         .parent()
         .unwrap_or_else(|| Path::new("."))
         .to_path_buf();
 
-    let mut visited = HashSet::new();
-    let mut items = Vec::new();
-    let mut module_aliases = BTreeSet::new();
-
-    load_recursive_with_source(
-        &canonical_entry,
-        &root_dir,
-        true,
-        None,
-        override_entry_source,
-        &mut visited,
-        &mut items,
-        &mut module_aliases,
-    )?;
-
+    let mut loader = Loader {
+        root_dir,
+        ..Loader::default()
+    };
+    loader.load(entry_path, None, None, override_entry_source)?;
     Ok(LoadedProgram {
         entry_filename: entry_path.display().to_string(),
-        entry_source,
-        module: Module { items },
-        module_aliases,
+        entry_source: loader.sources.file(FileId::ENTRY).text.clone(),
+        sources: loader.sources,
+        module: Module {
+            items: loader.items,
+        },
+        module_aliases: loader.aliases,
     })
 }
 
-fn load_recursive_with_source(
-    file_path: &Path,
-    root_dir: &Path,
-    is_entry: bool,
-    ns: Option<String>,
-    override_source: Option<&str>,
-    visited: &mut HashSet<PathBuf>,
-    out_items: &mut Vec<Item>,
-    module_aliases: &mut BTreeSet<String>,
-) -> Result<(), LoadError> {
-    let canonical = fs::canonicalize(file_path).map_err(|e| LoadError {
-        filename: file_path.display().to_string(),
-        source: String::new(),
-        diagnostic: Diagnostic::error(
-            format!("cannot resolve module '{}': {}", file_path.display(), e),
-            Default::default(),
-        ),
-    })?;
+#[derive(Default)]
+struct Loader {
+    root_dir: PathBuf,
+    sources: SourceMap,
+    visited: HashSet<PathBuf>,
+    items: Vec<Item>,
+    aliases: BTreeSet<String>,
+}
 
-    if !visited.insert(canonical.clone()) {
-        return Ok(());
-    }
-
-    let source = match override_source {
-        Some(s) if is_entry => s.to_string(),
-        _ => fs::read_to_string(&canonical).map_err(|e| LoadError {
-            filename: canonical.display().to_string(),
+impl Loader {
+    fn load(
+        &mut self,
+        file_path: &Path,
+        entry_import: Option<Span>,
+        ns: Option<String>,
+        override_source: Option<&str>,
+    ) -> Result<(), LoadError> {
+        let is_entry = entry_import.is_none();
+        let canonical = fs::canonicalize(file_path).map_err(|e| LoadError {
+            entry_import,
+            filename: file_path.display().to_string(),
             source: String::new(),
             diagnostic: Diagnostic::error(
-                format!("failed to read module '{}': {}", canonical.display(), e),
+                format!("cannot resolve module '{}': {}", file_path.display(), e),
                 Default::default(),
             ),
-        })?,
-    };
+        })?;
 
-    let filename = canonical.display().to_string();
-    let tokens = lexer::lex(&source).map_err(|d| LoadError {
-        filename: filename.clone(),
-        source: source.clone(),
-        diagnostic: d,
-    })?;
-    let parsed = parser::parse(&tokens).map_err(|d| LoadError {
-        filename: filename.clone(),
-        source: source.clone(),
-        diagnostic: d,
-    })?;
-
-    let cur_dir = canonical.parent().unwrap_or(root_dir);
-
-    for item in parsed.items {
-        match item {
-            Item::Import(imp) => {
-                if imp.path.first().map(|s| s.as_str()) == Some("std") {
-                    out_items.push(Item::Import(imp));
-                    continue;
-                }
-                let alias = imp.path.last().cloned().unwrap_or_default();
-                module_aliases.insert(alias.clone());
-                let target =
-                    resolve_import_path(cur_dir, root_dir, &imp.path).ok_or_else(|| LoadError {
-                        filename: filename.clone(),
-                        source: source.clone(),
-                        diagnostic: Diagnostic::error(
-                            format!("cannot find module '{}'", imp.path.join(".")),
-                            imp.span,
-                        ),
-                    })?;
-                load_recursive_with_source(
-                    &target,
-                    root_dir,
-                    false,
-                    Some(alias),
-                    None,
-                    visited,
-                    out_items,
-                    module_aliases,
-                )?;
-            }
-            Item::Fn(mut f) => {
-                if !is_entry && f.name == "main" {
-                    continue;
-                }
-                f.module_ns = ns.clone();
-                out_items.push(Item::Fn(f));
-            }
-            Item::Struct(mut s) => {
-                s.module_ns = ns.clone();
-                out_items.push(Item::Struct(s));
-            }
-            Item::Enum(mut e) => {
-                e.module_ns = ns.clone();
-                out_items.push(Item::Enum(e));
-            }
-            other => out_items.push(other),
+        if !self.visited.insert(canonical.clone()) {
+            return Ok(());
         }
-    }
 
-    Ok(())
+        let source: Arc<str> = match override_source {
+            Some(s) => Arc::from(s),
+            _ => fs::read_to_string(&canonical)
+                .map_err(|e| LoadError {
+                    entry_import,
+                    filename: canonical.display().to_string(),
+                    source: String::new(),
+                    diagnostic: Diagnostic::error(
+                        format!("failed to read module '{}': {}", canonical.display(), e),
+                        Default::default(),
+                    ),
+                })?
+                .into(),
+        };
+
+        let filename = file_path.display().to_string();
+        let id = self.sources.add(SourceFile {
+            filename: filename.clone(),
+            text: source.clone(),
+            entry_import,
+        });
+        let parsed = lexer::lex_file(&source, id)
+            .and_then(|tokens| parser::parse(&tokens))
+            .map_err(|d| LoadError {
+                entry_import,
+                filename: filename.clone(),
+                source: source.to_string(),
+                diagnostic: d,
+            })?;
+
+        let cur_dir = canonical.parent().unwrap_or_else(|| Path::new("."));
+
+        for item in parsed.items {
+            match item {
+                Item::Import(imp) => {
+                    if imp.path.first().map(|s| s.as_str()) == Some("std") {
+                        self.items.push(Item::Import(imp));
+                        continue;
+                    }
+                    let alias = imp.path.last().cloned().unwrap_or_default();
+                    self.aliases.insert(alias.clone());
+                    let target = resolve_import_path(cur_dir, &self.root_dir, &imp.path)
+                        .ok_or_else(|| LoadError {
+                            entry_import,
+                            filename: filename.clone(),
+                            source: source.to_string(),
+                            diagnostic: Diagnostic::error(
+                                format!("cannot find module '{}'", imp.path.join(".")),
+                                imp.span,
+                            ),
+                        })?;
+                    self.load(&target, entry_import.or(Some(imp.span)), Some(alias), None)?;
+                }
+                Item::Fn(mut f) => {
+                    if !is_entry && f.name == "main" {
+                        continue;
+                    }
+                    f.module_ns = ns.clone();
+                    self.items.push(Item::Fn(f));
+                }
+                Item::Struct(mut s) => {
+                    s.module_ns = ns.clone();
+                    self.items.push(Item::Struct(s));
+                }
+                Item::Enum(mut e) => {
+                    e.module_ns = ns.clone();
+                    self.items.push(Item::Enum(e));
+                }
+                other => self.items.push(other),
+            }
+        }
+
+        Ok(())
+    }
 }
 
 fn resolve_import_path(cur_dir: &Path, root_dir: &Path, path: &[String]) -> Option<PathBuf> {

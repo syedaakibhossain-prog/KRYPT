@@ -45,7 +45,12 @@ impl Checker {
                 {
                     if let Some(Type::Slice(elem)) = &annotated {
                         if !*borrow_mut {
-                            let inner_ty = self.check_expr_borrow_read(inner)?;
+                            let inner_ty = self.check_persistent_borrow(
+                                inner,
+                                false,
+                                value.span,
+                                &mut borrows_from,
+                            )?;
                             match inner_ty {
                                 Type::Vec(velem) if &velem == elem => {
                                     let sl = Type::Slice(elem.clone());
@@ -100,8 +105,13 @@ impl Checker {
                 };
 
                 self.register_generic_type(&final_ty);
-                self.let_types
-                    .insert((stmt.span.start, stmt.span.end), final_ty.clone());
+                self.info.let_types.insert(
+                    stmt.span.id,
+                    TypedNode {
+                        span: stmt.span,
+                        ty: final_ty.clone(),
+                    },
+                );
 
                 let has_captures = self.expr_has_captures(value);
                 self.insert_var(
@@ -127,17 +137,20 @@ impl Checker {
                 let expected = self.current_return.clone();
                 match expr_opt {
                     Some(expr) => {
-                        if let ExprKind::Borrow { expr: inner, .. } = &expr.kind {
-                            if matches!(inner.kind, ExprKind::Var(_)) {
-                                return Err(Diagnostic::error(
-                                    "cannot return a reference to a local variable",
-                                    expr.span,
-                                )
-                                .with_hint("return an owned value instead of '&'"));
-                            }
-                        }
                         let ty = self.check_expr(expr, Some(&expected))?;
                         self.expect_or_coerce(&expected, &ty, expr.span)?;
+                        if self.stores_reference(&expected, &mut BTreeSet::new())
+                            && !self.forwards_borrowed_parameter(expr)
+                            && !matches!(&expr.kind, ExprKind::Var(n) if n == "None" && matches!(expected, Type::Option(_)))
+                        {
+                            return Err(Diagnostic::error(
+                                "cannot return a reference that may borrow a local variable",
+                                expr.span,
+                            )
+                            .with_hint(
+                                "return an owned value or forward a borrowed parameter directly",
+                            ));
+                        }
                         if Self::contains_join_handle(&ty) {
                             return Err(Diagnostic::error(
                                 "cannot return 'JoinHandle' from a function; join it inside its 'parallel:' block",
@@ -163,21 +176,24 @@ impl Checker {
                 Ok(true)
             }
             StmtKind::Break => {
-                if self.loop_depth == 0 {
+                let Some(mut frame) = self.loops.pop() else {
                     return Err(Diagnostic::error(
                         "'break' used outside of a loop",
                         stmt.span,
                     ));
-                }
+                };
+                self.merge_states(&mut frame.exits);
+                self.loops.push(frame);
                 Ok(true)
             }
             StmtKind::Continue => {
-                if self.loop_depth == 0 {
+                let Some(frame) = self.loops.last() else {
                     return Err(Diagnostic::error(
                         "'continue' used outside of a loop",
                         stmt.span,
                     ));
-                }
+                };
+                self.ensure_no_moved_in_loop(&frame.entry, stmt.span)?;
                 Ok(true)
             }
             StmtKind::Unsafe { body } => {
@@ -204,44 +220,34 @@ impl Checker {
                 branches,
                 else_body,
             } => {
-                let mut all_return = else_body.is_some();
-                let base_snapshot = self.snapshot_states();
-                let mut merged_states = base_snapshot.clone();
-
+                let mut fallthrough = None;
                 for (cond, body) in branches {
-                    let cond_ty = self.check_expr(cond, Some(&Type::Bool))?;
-                    self.expect_type(&Type::Bool, &cond_ty, cond.span)?;
-
-                    self.restore_states(&base_snapshot);
-                    let branch_div = self.check_block(body)?;
-                    if !branch_div {
-                        all_return = false;
-                        self.merge_states(&mut merged_states);
+                    self.check_condition(cond)?;
+                    // Both successors see moves made when evaluating this condition.
+                    let after_cond = self.snapshot_states();
+                    if !self.check_block(body)? {
+                        self.merge_fallthrough(&mut fallthrough);
                     }
+                    self.restore_states(&after_cond);
                 }
-
-                if let Some(ebody) = else_body {
-                    self.restore_states(&base_snapshot);
-                    let else_div = self.check_block(ebody)?;
-                    if !else_div {
-                        all_return = false;
-                        self.merge_states(&mut merged_states);
+                if let Some(body) = else_body {
+                    if !self.check_block(body)? {
+                        self.merge_fallthrough(&mut fallthrough);
                     }
+                } else {
+                    self.merge_fallthrough(&mut fallthrough);
                 }
-
-                self.restore_states(&merged_states);
-                Ok(all_return)
+                if let Some(states) = fallthrough {
+                    self.restore_states(&states);
+                    Ok(false)
+                } else {
+                    Ok(true)
+                }
             }
             StmtKind::While { cond, body } => {
-                let cond_ty = self.check_expr(cond, Some(&Type::Bool))?;
-                self.expect_type(&Type::Bool, &cond_ty, cond.span)?;
-                let pre_loop_states = self.snapshot_states();
-                self.loop_depth += 1;
-                let body_div = self.check_block(body)?;
-                self.loop_depth -= 1;
-                if !body_div {
-                    self.ensure_no_moved_in_loop(&pre_loop_states, stmt.span)?;
-                }
+                let entry = self.snapshot_states();
+                self.check_condition(cond)?;
+                self.check_loop_body(entry, body, stmt.span)?;
                 Ok(false)
             }
             StmtKind::For { var, iter, body } => {
@@ -300,6 +306,9 @@ impl Checker {
                     }
                 };
 
+                self.info
+                    .loop_elements
+                    .insert(stmt.span.id, elem_ty.clone());
                 let pre_loop_states = self.snapshot_states();
                 self.push_scope();
                 self.insert_var(
@@ -315,14 +324,9 @@ impl Checker {
                         is_borrowed_binding: false,
                     },
                 );
-                self.loop_depth += 1;
-                let res = self.check_block(body);
-                self.loop_depth -= 1;
+                let res = self.check_loop_body(pre_loop_states, body, stmt.span);
                 self.pop_scope();
-                let body_div = res?;
-                if !body_div {
-                    self.ensure_no_moved_in_loop(&pre_loop_states, stmt.span)?;
-                }
+                res?;
                 Ok(false)
             }
             StmtKind::Match { scrutinee, arms } => {
@@ -333,9 +337,12 @@ impl Checker {
                     ));
                 }
                 let scrut_ty = self.check_expr_borrow_read(scrutinee)?;
-                let mut all_return = self.is_match_exhaustive(&scrut_ty, arms);
+                let exhaustive = self.is_match_exhaustive(&scrut_ty, arms);
+                if exhaustive {
+                    self.info.exhaustive_matches.insert(stmt.span.id);
+                }
                 let base_snapshot = self.snapshot_states();
-                let mut merged_states = base_snapshot.clone();
+                let mut fallthrough = (!exhaustive).then(|| base_snapshot.clone());
 
                 for arm in arms {
                     self.restore_states(&base_snapshot);
@@ -344,12 +351,15 @@ impl Checker {
                     let arm_div = self.check_block(&arm.body)?;
                     self.pop_scope();
                     if !arm_div {
-                        all_return = false;
-                        self.merge_states(&mut merged_states);
+                        self.merge_fallthrough(&mut fallthrough);
                     }
                 }
-                self.restore_states(&merged_states);
-                Ok(all_return)
+                if let Some(states) = fallthrough {
+                    self.restore_states(&states);
+                    Ok(false)
+                } else {
+                    Ok(true)
+                }
             }
             StmtKind::Expr(expr) => {
                 self.check_expr(expr, None)?;
@@ -725,6 +735,38 @@ impl Checker {
                 }
             }
         }
+        Ok(())
+    }
+
+    fn check_condition(&mut self, cond: &Expr) -> Result<(), Diagnostic> {
+        let ty = self.check_expr(cond, Some(&Type::Bool))?;
+        self.expect_type(&Type::Bool, &ty, cond.span)
+    }
+
+    fn merge_fallthrough(&self, states: &mut Option<MoveStates>) {
+        if let Some(merged) = states {
+            self.merge_states(merged);
+        } else {
+            *states = Some(self.snapshot_states());
+        }
+    }
+
+    fn check_loop_body(
+        &mut self,
+        entry: MoveStates,
+        body: &[Stmt],
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        let exits = self.snapshot_states();
+        self.loops.push(LoopStates { entry, exits });
+        let result = self.check_block(body);
+        let frame = self.loops.pop().unwrap();
+        // Explicit continues were checked at their sites. A return never
+        // reaches the loop exit, and a break has its own exit state.
+        if !result? {
+            self.ensure_no_moved_in_loop(&frame.entry, span)?;
+        }
+        self.restore_states(&frame.exits);
         Ok(())
     }
 

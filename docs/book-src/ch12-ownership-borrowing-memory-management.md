@@ -117,9 +117,11 @@ if cond:
 # println("{}", s)  # ERROR: 's' may have been moved
 ```
 
-### 5. No Dangling References
+At each `continue` and at the end of an iteration, any outer value owned on entry must be available again. Reassign a moved mutable binding before the next iteration. A move followed by `break` can leave the value unavailable after the loop. A loop might run zero times, so assignment inside a loop alone cannot restore a value moved before the loop.
 
-Returning a reference to a function-local variable is always rejected because the local stack frame disappears when the function returns:
+### 5. Returning references
+
+A function cannot return a reference to its local stack storage. For example, this fails to compile.
 
 ```krypt
 def bad_ref() -> &i64:
@@ -128,6 +130,10 @@ def bad_ref() -> &i64:
 ```
 
 Instead, return the owned value directly (`def good() -> i64: return 42`).
+
+In v0.4.1 the checker conservatively rejects returns of references, slices and aggregates that store them when it cannot prove their origin. You can forward an immutable parameter binding of reference or slice type directly. Assigning that parameter to a local alias and returning the alias can still be rejected. The checker also permits a literal `None` for an optional reference.
+
+A slice declared with `let view: &[i64] = &xs` keeps `xs` borrowed until the binding leaves scope. Use a nested block when you need to modify the vector afterward.
 
 ### 6. Deterministic RAII Drop
 

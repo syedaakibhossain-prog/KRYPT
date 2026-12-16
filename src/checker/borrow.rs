@@ -127,8 +127,7 @@ impl Checker {
                 ExprKind::Var(name) => return self.ensure_mut_var(name, type_label, span),
                 ExprKind::SelfVal => return self.ensure_mut_var("self", type_label, span),
                 ExprKind::Field { object, .. } => {
-                    if let Some(obj_ty) = self.expr_types.get(&(object.span.start, object.span.end))
-                    {
+                    if let Some(obj_ty) = self.info.expr_types.get(&object.span.id).map(|n| &n.ty) {
                         match obj_ty {
                             Type::Ref { is_mut: false, .. } => {
                                 return Err(Diagnostic::error(
@@ -154,7 +153,7 @@ impl Checker {
                     cur = object.as_ref();
                 }
                 ExprKind::Deref(inner) => {
-                    if let Some(inner_ty) = self.expr_types.get(&(inner.span.start, inner.span.end))
+                    if let Some(inner_ty) = self.info.expr_types.get(&inner.span.id).map(|n| &n.ty)
                     {
                         match inner_ty {
                             Type::Ref { is_mut: false, .. } => {
@@ -512,8 +511,8 @@ impl Checker {
             let aty = self.check_expr(arg, Some(pty))?;
             self.expect_or_coerce(pty, &aty, arg.span)?;
         }
-        self.call_targets.insert(
-            (span.start, span.end),
+        self.info.call_targets.insert(
+            span.id,
             CallTarget::DynMethod {
                 trait_name: trait_name.to_string(),
                 method: method.to_string(),
@@ -576,8 +575,9 @@ impl Checker {
                         self.ensure_trait_methods_compiled(trait_name, concrete, span)?;
                         self.dyn_vtable_impls
                             .insert((trait_name.clone(), type_key.clone()), concrete.clone());
-                        self.dyn_coercions
-                            .insert((span.start, span.end), (trait_name.clone(), type_key));
+                        self.info
+                            .dyn_coercions
+                            .insert(span.id, (trait_name.clone(), type_key));
                         return Ok(());
                     }
                 }
@@ -602,7 +602,7 @@ impl Checker {
     }
 
     pub(super) fn record_expr_type(&mut self, span: Span, ty: Type) {
-        self.expr_types.insert((span.start, span.end), ty);
+        self.info.expr_types.insert(span.id, TypedNode { span, ty });
     }
 
     pub(super) fn snapshot_states(&self) -> Vec<HashMap<String, OwnershipState>> {
@@ -675,7 +675,7 @@ impl Checker {
     pub(super) fn expr_has_captures(&self, expr: &Expr) -> bool {
         match &expr.kind {
             ExprKind::Closure { .. } => {
-                if let Some(cname) = self.closure_ids.get(&(expr.span.start, expr.span.end)) {
+                if let Some(cname) = self.info.closure_ids.get(&expr.span.id) {
                     self.closures
                         .iter()
                         .find(|c| &c.c_name == cname)
@@ -830,15 +830,7 @@ impl Checker {
             &mut self.current_return,
             expected_ret.clone().unwrap_or(Type::Unit),
         );
-        let saved_expr_types = std::mem::take(&mut self.expr_types);
-        let saved_let_types = std::mem::take(&mut self.let_types);
-        let saved_call_targets = std::mem::take(&mut self.call_targets);
-        let saved_struct_inits = std::mem::take(&mut self.struct_init_names);
-        let saved_enum_variants = std::mem::take(&mut self.enum_variant_types);
-        let saved_closure_ids = std::mem::take(&mut self.closure_ids);
-        let saved_fn_value_refs = std::mem::take(&mut self.fn_value_refs);
-        let saved_dyn_coercions = std::mem::take(&mut self.dyn_coercions);
-        let saved_spawn_ids = std::mem::take(&mut self.spawn_ids);
+        let saved_info = std::mem::take(&mut self.info);
 
         let body_res = self.check_expr(body, expected_ret.as_ref());
         self.current_return = saved_return;
@@ -850,20 +842,7 @@ impl Checker {
             body_ty
         };
 
-        let clos_info = FnTypeInfo {
-            expr_types: std::mem::replace(&mut self.expr_types, saved_expr_types),
-            let_types: std::mem::replace(&mut self.let_types, saved_let_types),
-            call_targets: std::mem::replace(&mut self.call_targets, saved_call_targets),
-            struct_init_names: std::mem::replace(&mut self.struct_init_names, saved_struct_inits),
-            enum_variant_types: std::mem::replace(
-                &mut self.enum_variant_types,
-                saved_enum_variants,
-            ),
-            closure_ids: std::mem::replace(&mut self.closure_ids, saved_closure_ids),
-            fn_value_refs: std::mem::replace(&mut self.fn_value_refs, saved_fn_value_refs),
-            dyn_coercions: std::mem::replace(&mut self.dyn_coercions, saved_dyn_coercions),
-            spawn_ids: std::mem::replace(&mut self.spawn_ids, saved_spawn_ids),
-        };
+        let clos_info = std::mem::replace(&mut self.info, saved_info);
 
         self.pop_scope();
         let (_, caps_map) = self.closure_captures.pop().unwrap();
@@ -878,7 +857,7 @@ impl Checker {
             body: body.clone(),
             info: clos_info,
         });
-        self.closure_ids.insert((span.start, span.end), cname);
+        self.info.closure_ids.insert(span.id, cname);
 
         let fn_ty = Type::Fn {
             params: resolved_params.into_iter().map(|(_, t)| t).collect(),
@@ -899,6 +878,50 @@ impl Checker {
                 _ => return None,
             }
         }
+    }
+
+    // Return values can hide references in user-defined types. Follow stored
+    // fields, but not function signatures, and stop at recursive type cycles.
+    pub(super) fn stores_reference(&self, ty: &Type, seen: &mut BTreeSet<Type>) -> bool {
+        if !seen.insert(ty.clone()) {
+            return false;
+        }
+        match ty {
+            Type::Ref { .. } | Type::Slice(_) => true,
+            Type::Vec(t)
+            | Type::Box(t)
+            | Type::Option(t)
+            | Type::JoinHandle(t)
+            | Type::Channel(t)
+            | Type::Mutex(t) => self.stores_reference(t, seen),
+            Type::Result(a, b) | Type::HashMap(a, b) => {
+                self.stores_reference(a, seen) || self.stores_reference(b, seen)
+            }
+            Type::Struct(name) => self
+                .structs
+                .get(name)
+                .is_some_and(|s| s.fields.iter().any(|(_, t)| self.stores_reference(t, seen))),
+            Type::Enum(name) => self.enums.get(name).is_some_and(|e| {
+                e.variants
+                    .iter()
+                    .flat_map(|v| &v.fields)
+                    .any(|t| self.stores_reference(t, seen))
+            }),
+            _ => false,
+        }
+    }
+
+    // A direct, immutable parameter binding lives in the function's outer
+    // scope. A local with the same name must never inherit this exemption.
+    pub(super) fn forwards_borrowed_parameter(&self, expr: &Expr) -> bool {
+        let name = match &expr.kind {
+            ExprKind::Var(name) => name.as_str(),
+            ExprKind::SelfVal => "self",
+            _ => return false,
+        };
+        self.lookup_var_with_depth(name).is_some_and(|(v, depth)| {
+            depth == 0 && !v.is_mut && matches!(v.ty, Type::Ref { .. } | Type::Slice(_))
+        })
     }
 
     pub(super) fn contains_borrowed_refs(ty: &Type) -> bool {
@@ -1305,35 +1328,13 @@ impl Checker {
             .push((par_depth, spawn_depth, BTreeMap::new()));
         self.push_scope();
 
-        let saved_loop = self.loop_depth;
-        self.loop_depth = 0;
-        let saved_expr_types = std::mem::take(&mut self.expr_types);
-        let saved_let_types = std::mem::take(&mut self.let_types);
-        let saved_call_targets = std::mem::take(&mut self.call_targets);
-        let saved_struct_inits = std::mem::take(&mut self.struct_init_names);
-        let saved_enum_variants = std::mem::take(&mut self.enum_variant_types);
-        let saved_closure_ids = std::mem::take(&mut self.closure_ids);
-        let saved_fn_value_refs = std::mem::take(&mut self.fn_value_refs);
-        let saved_dyn_coercions = std::mem::take(&mut self.dyn_coercions);
-        let saved_spawn_ids = std::mem::take(&mut self.spawn_ids);
+        let saved_loop = std::mem::take(&mut self.loops);
+        let saved_info = std::mem::take(&mut self.info);
 
         let res_ty = self.check_expr(inner, None);
-        self.loop_depth = saved_loop;
+        self.loops = saved_loop;
 
-        let spawn_info = FnTypeInfo {
-            expr_types: std::mem::replace(&mut self.expr_types, saved_expr_types),
-            let_types: std::mem::replace(&mut self.let_types, saved_let_types),
-            call_targets: std::mem::replace(&mut self.call_targets, saved_call_targets),
-            struct_init_names: std::mem::replace(&mut self.struct_init_names, saved_struct_inits),
-            enum_variant_types: std::mem::replace(
-                &mut self.enum_variant_types,
-                saved_enum_variants,
-            ),
-            closure_ids: std::mem::replace(&mut self.closure_ids, saved_closure_ids),
-            fn_value_refs: std::mem::replace(&mut self.fn_value_refs, saved_fn_value_refs),
-            dyn_coercions: std::mem::replace(&mut self.dyn_coercions, saved_dyn_coercions),
-            spawn_ids: std::mem::replace(&mut self.spawn_ids, saved_spawn_ids),
-        };
+        let spawn_info = std::mem::replace(&mut self.info, saved_info);
 
         self.pop_scope();
         let (_, _, caps_map) = self.spawn_captures.pop().unwrap();
@@ -1364,7 +1365,7 @@ impl Checker {
             captures,
             info: spawn_info,
         });
-        self.spawn_ids.insert((span.start, span.end), cname);
+        self.info.spawn_ids.insert(span.id, cname);
 
         let jh_ty = Type::JoinHandle(Box::new(res_ty));
         self.register_generic_type(&jh_ty);

@@ -36,8 +36,7 @@ impl Checker {
                         let aty = self.check_expr(arg, Some(pty))?;
                         self.expect_or_coerce(pty, &aty, arg.span)?;
                     }
-                    self.call_targets
-                        .insert((span.start, span.end), CallTarget::FnValue);
+                    self.info.call_targets.insert(span.id, CallTarget::FnValue);
                     return Ok(*ret);
                 }
                 other => {
@@ -59,8 +58,9 @@ impl Checker {
         match name.as_str() {
             "println" | "print" => {
                 self.check_format_print_args(&name, args, name == "println", span)?;
-                self.call_targets
-                    .insert((span.start, span.end), CallTarget::Builtin(name));
+                self.info
+                    .call_targets
+                    .insert(span.id, CallTarget::Builtin(name));
                 return Ok(Type::Unit);
             }
             "assert" => {
@@ -74,8 +74,9 @@ impl Checker {
                 self.expect_type(&Type::Bool, &cty, args[0].span)?;
                 let mty = self.check_expr(&args[1], Some(&Type::Str))?;
                 self.expect_type(&Type::Str, &mty, args[1].span)?;
-                self.call_targets
-                    .insert((span.start, span.end), CallTarget::Builtin(name));
+                self.info
+                    .call_targets
+                    .insert(span.id, CallTarget::Builtin(name));
                 return Ok(Type::Unit);
             }
             "Some" => {
@@ -99,8 +100,9 @@ impl Checker {
                 };
                 let opt = Type::Option(Box::new(final_inner));
                 self.register_generic_type(&opt);
-                self.call_targets
-                    .insert((span.start, span.end), CallTarget::Builtin(name));
+                self.info
+                    .call_targets
+                    .insert(span.id, CallTarget::Builtin(name));
                 return Ok(opt);
             }
             "Ok" => {
@@ -126,8 +128,9 @@ impl Checker {
                 };
                 let res = Type::Result(Box::new(final_ok), Box::new(err_ty));
                 self.register_generic_type(&res);
-                self.call_targets
-                    .insert((span.start, span.end), CallTarget::Builtin(name));
+                self.info
+                    .call_targets
+                    .insert(span.id, CallTarget::Builtin(name));
                 return Ok(res);
             }
             "Err" => {
@@ -153,8 +156,9 @@ impl Checker {
                 };
                 let res = Type::Result(Box::new(ok_ty), Box::new(final_err));
                 self.register_generic_type(&res);
-                self.call_targets
-                    .insert((span.start, span.end), CallTarget::Builtin(name));
+                self.info
+                    .call_targets
+                    .insert(span.id, CallTarget::Builtin(name));
                 return Ok(res);
             }
             _ => {}
@@ -179,8 +183,8 @@ impl Checker {
                     let aty = self.check_expr(arg, Some(expected_ty))?;
                     self.expect_or_coerce(expected_ty, &aty, arg.span)?;
                 }
-                self.call_targets.insert(
-                    (span.start, span.end),
+                self.info.call_targets.insert(
+                    span.id,
                     CallTarget::EnumVariant {
                         enum_name: ename.clone(),
                         variant_name: name,
@@ -216,8 +220,8 @@ impl Checker {
                             for (ft, at) in v.fields.iter().zip(arg_types.iter()) {
                                 self.expect_type(ft, at, span)?;
                             }
-                            self.call_targets.insert(
-                                (span.start, span.end),
+                            self.info.call_targets.insert(
+                                span.id,
                                 CallTarget::EnumVariant {
                                     enum_name: mangled.clone(),
                                     variant_name: name,
@@ -245,8 +249,8 @@ impl Checker {
                 }
                 let ty = self.instantiate_generic_enum(&edef, &concrete, span)?;
                 if let Type::Enum(mangled) = &ty {
-                    self.call_targets.insert(
-                        (span.start, span.end),
+                    self.info.call_targets.insert(
+                        span.id,
                         CallTarget::EnumVariant {
                             enum_name: mangled.clone(),
                             variant_name: name,
@@ -340,8 +344,9 @@ impl Checker {
                 .collect();
             let c_name = mangle_generic_name(&call_name, &concrete_args);
             let sig = self.check_fn(&gfn, None, subst, c_name.clone())?;
-            self.call_targets
-                .insert((span.start, span.end), CallTarget::Direct(c_name));
+            self.info
+                .call_targets
+                .insert(span.id, CallTarget::Direct(c_name));
             return Ok(sig.return_type);
         }
 
@@ -389,8 +394,9 @@ impl Checker {
             self.expect_or_coerce(param_ty, &aty, arg.span)?;
         }
 
-        self.call_targets
-            .insert((span.start, span.end), CallTarget::Direct(call_name));
+        self.info
+            .call_targets
+            .insert(span.id, CallTarget::Direct(call_name));
         Ok(sig.return_type)
     }
 
@@ -445,10 +451,9 @@ impl Checker {
                 }
                 let aty = self.check_expr(&args[0], Some(&Type::Str))?;
                 self.expect_type(&Type::Str, &aty, args[0].span)?;
-                self.call_targets.insert(
-                    (span.start, span.end),
-                    CallTarget::Builtin("String.from".to_string()),
-                );
+                self.info
+                    .call_targets
+                    .insert(span.id, CallTarget::Builtin("String.from".to_string()));
                 return Ok(Type::OwnedString);
             }
             ExprKind::Var(name) if name == "Vec" && method == "new" => {
@@ -466,10 +471,9 @@ impl Checker {
                 };
                 let vty = Type::Vec(Box::new(elem));
                 self.register_generic_type(&vty);
-                self.call_targets.insert(
-                    (span.start, span.end),
-                    CallTarget::Builtin("Vec.new".to_string()),
-                );
+                self.info
+                    .call_targets
+                    .insert(span.id, CallTarget::Builtin("Vec.new".to_string()));
                 return Ok(vty);
             }
             ExprKind::TypeApp { name, type_args } if name == "Vec" && method == "new" => {
@@ -482,10 +486,9 @@ impl Checker {
                 let elem = self.resolve_type(&type_args[0])?;
                 let vty = Type::Vec(Box::new(elem));
                 self.register_generic_type(&vty);
-                self.call_targets.insert(
-                    (span.start, span.end),
-                    CallTarget::Builtin("Vec.new".to_string()),
-                );
+                self.info
+                    .call_targets
+                    .insert(span.id, CallTarget::Builtin("Vec.new".to_string()));
                 return Ok(vty);
             }
             ExprKind::Var(name) if name == "Box" && method == "new" => {
@@ -499,10 +502,9 @@ impl Checker {
                 let inner = self.check_expr(&args[0], inner_exp)?;
                 let bty = Type::Box(Box::new(inner));
                 self.register_generic_type(&bty);
-                self.call_targets.insert(
-                    (span.start, span.end),
-                    CallTarget::Builtin("Box.new".to_string()),
-                );
+                self.info
+                    .call_targets
+                    .insert(span.id, CallTarget::Builtin("Box.new".to_string()));
                 return Ok(bty);
             }
             ExprKind::Var(name) if name == "Tensor" => {
@@ -514,10 +516,9 @@ impl Checker {
                 }
                 self.needs_math = true;
                 self.uses_ml = true;
-                self.call_targets.insert(
-                    (span.start, span.end),
-                    CallTarget::Builtin("Tape.new".to_string()),
-                );
+                self.info
+                    .call_targets
+                    .insert(span.id, CallTarget::Builtin("Tape.new".to_string()));
                 return Ok(Type::Tape);
             }
             ExprKind::Var(name) if name == "HashMap" && method == "new" => {
@@ -535,10 +536,9 @@ impl Checker {
                 };
                 let hty = Type::HashMap(Box::new(k), Box::new(v));
                 self.register_generic_type(&hty);
-                self.call_targets.insert(
-                    (span.start, span.end),
-                    CallTarget::Builtin("HashMap.new".to_string()),
-                );
+                self.info
+                    .call_targets
+                    .insert(span.id, CallTarget::Builtin("HashMap.new".to_string()));
                 return Ok(hty);
             }
             ExprKind::TypeApp { name, type_args } if name == "HashMap" && method == "new" => {
@@ -561,10 +561,9 @@ impl Checker {
                 let v = self.resolve_type(&type_args[1])?;
                 let hty = Type::HashMap(Box::new(k), Box::new(v));
                 self.register_generic_type(&hty);
-                self.call_targets.insert(
-                    (span.start, span.end),
-                    CallTarget::Builtin("HashMap.new".to_string()),
-                );
+                self.info
+                    .call_targets
+                    .insert(span.id, CallTarget::Builtin("HashMap.new".to_string()));
                 return Ok(hty);
             }
             ExprKind::Var(name) if name == "Channel" && method == "new" => {
@@ -591,10 +590,9 @@ impl Checker {
                 }
                 let cty = Type::Channel(Box::new(inner));
                 self.register_generic_type(&cty);
-                self.call_targets.insert(
-                    (span.start, span.end),
-                    CallTarget::Builtin("Channel.new".to_string()),
-                );
+                self.info
+                    .call_targets
+                    .insert(span.id, CallTarget::Builtin("Channel.new".to_string()));
                 return Ok(cty);
             }
             ExprKind::TypeApp { name, type_args } if name == "Channel" && method == "new" => {
@@ -616,10 +614,9 @@ impl Checker {
                 }
                 let cty = Type::Channel(Box::new(inner));
                 self.register_generic_type(&cty);
-                self.call_targets.insert(
-                    (span.start, span.end),
-                    CallTarget::Builtin("Channel.new".to_string()),
-                );
+                self.info
+                    .call_targets
+                    .insert(span.id, CallTarget::Builtin("Channel.new".to_string()));
                 return Ok(cty);
             }
             ExprKind::Var(name) if name == "Mutex" && method == "new" => {
@@ -642,10 +639,9 @@ impl Checker {
                 }
                 let mty = Type::Mutex(Box::new(inner));
                 self.register_generic_type(&mty);
-                self.call_targets.insert(
-                    (span.start, span.end),
-                    CallTarget::Builtin("Mutex.new".to_string()),
-                );
+                self.info
+                    .call_targets
+                    .insert(span.id, CallTarget::Builtin("Mutex.new".to_string()));
                 return Ok(mty);
             }
             ExprKind::TypeApp { name, type_args } if name == "Mutex" && method == "new" => {
@@ -669,10 +665,9 @@ impl Checker {
                 self.expect_or_coerce(&inner, &val_ty, args[0].span)?;
                 let mty = Type::Mutex(Box::new(inner));
                 self.register_generic_type(&mty);
-                self.call_targets.insert(
-                    (span.start, span.end),
-                    CallTarget::Builtin("Mutex.new".to_string()),
-                );
+                self.info
+                    .call_targets
+                    .insert(span.id, CallTarget::Builtin("Mutex.new".to_string()));
                 return Ok(mty);
             }
             ExprKind::TypeApp { name, type_args } if name == "Box" && method == "new" => {
@@ -687,10 +682,9 @@ impl Checker {
                 self.expect_or_coerce(&inner, &val_ty, args[0].span)?;
                 let bty = Type::Box(Box::new(inner));
                 self.register_generic_type(&bty);
-                self.call_targets.insert(
-                    (span.start, span.end),
-                    CallTarget::Builtin("Box.new".to_string()),
-                );
+                self.info
+                    .call_targets
+                    .insert(span.id, CallTarget::Builtin("Box.new".to_string()));
                 return Ok(bty);
             }
             ExprKind::Var(name) if name == "Tensor" => {
@@ -702,10 +696,9 @@ impl Checker {
                 }
                 self.needs_math = true;
                 self.uses_ml = true;
-                self.call_targets.insert(
-                    (span.start, span.end),
-                    CallTarget::Builtin("Tape.new".to_string()),
-                );
+                self.info
+                    .call_targets
+                    .insert(span.id, CallTarget::Builtin("Tape.new".to_string()));
                 return Ok(Type::Tape);
             }
             ExprKind::Var(name) if self.enums.contains_key(name) => {
@@ -736,8 +729,8 @@ impl Checker {
                     let aty = self.check_expr(arg, Some(expected_ty))?;
                     self.expect_or_coerce(expected_ty, &aty, arg.span)?;
                 }
-                self.call_targets.insert(
-                    (span.start, span.end),
+                self.info.call_targets.insert(
+                    span.id,
                     CallTarget::EnumVariant {
                         enum_name: name.clone(),
                         variant_name: method.to_string(),
@@ -790,8 +783,8 @@ impl Checker {
                             {
                                 self.expect_or_coerce(ft, at, arg.span)?;
                             }
-                            self.call_targets.insert(
-                                (span.start, span.end),
+                            self.info.call_targets.insert(
+                                span.id,
                                 CallTarget::EnumVariant {
                                     enum_name: mangled.clone(),
                                     variant_name: method.to_string(),
@@ -820,8 +813,8 @@ impl Checker {
                 }
                 let ty = self.instantiate_generic_enum(&edef, &concrete, span)?;
                 if let Type::Enum(mangled) = &ty {
-                    self.call_targets.insert(
-                        (span.start, span.end),
+                    self.info.call_targets.insert(
+                        span.id,
                         CallTarget::EnumVariant {
                             enum_name: mangled.clone(),
                             variant_name: method.to_string(),
@@ -868,20 +861,18 @@ impl Checker {
                 if !args.is_empty() {
                     return Err(Diagnostic::error(".len() takes 0 arguments", span));
                 }
-                self.call_targets.insert(
-                    (span.start, span.end),
-                    CallTarget::Builtin("len".to_string()),
-                );
+                self.info
+                    .call_targets
+                    .insert(span.id, CallTarget::Builtin("len".to_string()));
                 return Ok(Type::I64);
             }
             (Type::Vec(_) | Type::Slice(_) | Type::HashMap(_, _), "is_empty") => {
                 if !args.is_empty() {
                     return Err(Diagnostic::error(".is_empty() takes 0 arguments", span));
                 }
-                self.call_targets.insert(
-                    (span.start, span.end),
-                    CallTarget::Builtin("is_empty".to_string()),
-                );
+                self.info
+                    .call_targets
+                    .insert(span.id, CallTarget::Builtin("is_empty".to_string()));
                 return Ok(Type::Bool);
             }
             (Type::Str | Type::OwnedString, "contains" | "starts_with" | "ends_with") => {
@@ -892,20 +883,18 @@ impl Checker {
                     ));
                 }
                 self.check_str_like_arg(&args[0])?;
-                self.call_targets.insert(
-                    (span.start, span.end),
-                    CallTarget::Builtin(format!("str.{}", method)),
-                );
+                self.info
+                    .call_targets
+                    .insert(span.id, CallTarget::Builtin(format!("str.{}", method)));
                 return Ok(Type::Bool);
             }
             (Type::Str | Type::OwnedString, "trim") => {
                 if !args.is_empty() {
                     return Err(Diagnostic::error(".trim() takes 0 arguments", span));
                 }
-                self.call_targets.insert(
-                    (span.start, span.end),
-                    CallTarget::Builtin("str.trim".to_string()),
-                );
+                self.info
+                    .call_targets
+                    .insert(span.id, CallTarget::Builtin("str.trim".to_string()));
                 return Ok(Type::OwnedString);
             }
             (Type::Str | Type::OwnedString, "split") => {
@@ -915,10 +904,9 @@ impl Checker {
                 self.check_str_like_arg(&args[0])?;
                 let vty = Type::Vec(Box::new(Type::OwnedString));
                 self.register_generic_type(&vty);
-                self.call_targets.insert(
-                    (span.start, span.end),
-                    CallTarget::Builtin("str.split".to_string()),
-                );
+                self.info
+                    .call_targets
+                    .insert(span.id, CallTarget::Builtin("str.split".to_string()));
                 return Ok(vty);
             }
             (Type::HashMap(k, v), "insert") => {
@@ -933,10 +921,9 @@ impl Checker {
                 self.expect_type(k, &kty, args[0].span)?;
                 let vty = self.check_expr(&args[1], Some(v))?;
                 self.expect_or_coerce(v, &vty, args[1].span)?;
-                self.call_targets.insert(
-                    (span.start, span.end),
-                    CallTarget::Builtin("HashMap.insert".to_string()),
-                );
+                self.info
+                    .call_targets
+                    .insert(span.id, CallTarget::Builtin("HashMap.insert".to_string()));
                 return Ok(Type::Unit);
             }
             (Type::HashMap(k, v), "get") => {
@@ -952,10 +939,9 @@ impl Checker {
                 self.check_hashmap_lookup_key(k, &args[0])?;
                 let opt = Type::Option(v.clone());
                 self.register_generic_type(&opt);
-                self.call_targets.insert(
-                    (span.start, span.end),
-                    CallTarget::Builtin("HashMap.get".to_string()),
-                );
+                self.info
+                    .call_targets
+                    .insert(span.id, CallTarget::Builtin("HashMap.get".to_string()));
                 return Ok(opt);
             }
             (Type::HashMap(k, _), "contains_key") => {
@@ -966,8 +952,8 @@ impl Checker {
                     ));
                 }
                 self.check_hashmap_lookup_key(k, &args[0])?;
-                self.call_targets.insert(
-                    (span.start, span.end),
+                self.info.call_targets.insert(
+                    span.id,
                     CallTarget::Builtin("HashMap.contains_key".to_string()),
                 );
                 return Ok(Type::Bool);
@@ -980,30 +966,27 @@ impl Checker {
                 self.check_hashmap_lookup_key(k, &args[0])?;
                 let opt = Type::Option(v.clone());
                 self.register_generic_type(&opt);
-                self.call_targets.insert(
-                    (span.start, span.end),
-                    CallTarget::Builtin("HashMap.remove".to_string()),
-                );
+                self.info
+                    .call_targets
+                    .insert(span.id, CallTarget::Builtin("HashMap.remove".to_string()));
                 return Ok(opt);
             }
             (Type::OwnedString, "clone") => {
                 if !args.is_empty() {
                     return Err(Diagnostic::error(".clone() takes 0 arguments", span));
                 }
-                self.call_targets.insert(
-                    (span.start, span.end),
-                    CallTarget::Builtin("String.clone".to_string()),
-                );
+                self.info
+                    .call_targets
+                    .insert(span.id, CallTarget::Builtin("String.clone".to_string()));
                 return Ok(Type::OwnedString);
             }
             (Type::OwnedString, "as_str") => {
                 if !args.is_empty() {
                     return Err(Diagnostic::error(".as_str() takes 0 arguments", span));
                 }
-                self.call_targets.insert(
-                    (span.start, span.end),
-                    CallTarget::Builtin("String.as_str".to_string()),
-                );
+                self.info
+                    .call_targets
+                    .insert(span.id, CallTarget::Builtin("String.as_str".to_string()));
                 return Ok(Type::Str);
             }
             (Type::OwnedString, "push_str") => {
@@ -1013,10 +996,9 @@ impl Checker {
                 self.ensure_mut_receiver(receiver, "String", span)?;
                 let aty = self.check_expr(&args[0], Some(&Type::Str))?;
                 self.expect_type(&Type::Str, &aty, args[0].span)?;
-                self.call_targets.insert(
-                    (span.start, span.end),
-                    CallTarget::Builtin("String.push_str".to_string()),
-                );
+                self.info
+                    .call_targets
+                    .insert(span.id, CallTarget::Builtin("String.push_str".to_string()));
                 return Ok(Type::Unit);
             }
             (Type::Vec(elem), "push") => {
@@ -1041,10 +1023,9 @@ impl Checker {
                 self.ensure_mut_receiver(receiver, "Vec", span)?;
                 let aty = self.check_expr(&args[0], Some(elem))?;
                 self.expect_or_coerce(elem, &aty, args[0].span)?;
-                self.call_targets.insert(
-                    (span.start, span.end),
-                    CallTarget::Builtin("Vec.push".to_string()),
-                );
+                self.info
+                    .call_targets
+                    .insert(span.id, CallTarget::Builtin("Vec.push".to_string()));
                 return Ok(Type::Unit);
             }
             (Type::Vec(elem), "pop") => {
@@ -1054,10 +1035,9 @@ impl Checker {
                 self.ensure_mut_receiver(receiver, "Vec", span)?;
                 let opt = Type::Option(elem.clone());
                 self.register_generic_type(&opt);
-                self.call_targets.insert(
-                    (span.start, span.end),
-                    CallTarget::Builtin("Vec.pop".to_string()),
-                );
+                self.info
+                    .call_targets
+                    .insert(span.id, CallTarget::Builtin("Vec.pop".to_string()));
                 return Ok(opt);
             }
             (Type::Vec(elem) | Type::Slice(elem), "get") => {
@@ -1076,10 +1056,9 @@ impl Checker {
                 }
                 let opt = Type::Option(elem.clone());
                 self.register_generic_type(&opt);
-                self.call_targets.insert(
-                    (span.start, span.end),
-                    CallTarget::Builtin("get".to_string()),
-                );
+                self.info
+                    .call_targets
+                    .insert(span.id, CallTarget::Builtin("get".to_string()));
                 return Ok(opt);
             }
             (Type::Vec(elem) | Type::Slice(elem), "at") => {
@@ -1094,10 +1073,9 @@ impl Checker {
                     is_mut: false,
                     inner: elem.clone(),
                 };
-                self.call_targets.insert(
-                    (span.start, span.end),
-                    CallTarget::Builtin("at".to_string()),
-                );
+                self.info
+                    .call_targets
+                    .insert(span.id, CallTarget::Builtin("at".to_string()));
                 return Ok(ref_ty);
             }
             (Type::Vec(elem), "as_slice") => {
@@ -1106,10 +1084,9 @@ impl Checker {
                 }
                 let sl = Type::Slice(elem.clone());
                 self.register_generic_type(&sl);
-                self.call_targets.insert(
-                    (span.start, span.end),
-                    CallTarget::Builtin("Vec.as_slice".to_string()),
-                );
+                self.info
+                    .call_targets
+                    .insert(span.id, CallTarget::Builtin("Vec.as_slice".to_string()));
                 return Ok(sl);
             }
             (Type::Vec(elem), "clone") => {
@@ -1122,10 +1099,9 @@ impl Checker {
                         span,
                     ));
                 }
-                self.call_targets.insert(
-                    (span.start, span.end),
-                    CallTarget::Builtin("Vec.clone".to_string()),
-                );
+                self.info
+                    .call_targets
+                    .insert(span.id, CallTarget::Builtin("Vec.clone".to_string()));
                 return Ok(Type::Vec(elem.clone()));
             }
             (Type::Vec(elem) | Type::Slice(elem), "map") => {
@@ -1146,10 +1122,9 @@ impl Checker {
                 };
                 let out_vec = Type::Vec(Box::new(ret_ty));
                 self.register_generic_type(&out_vec);
-                self.call_targets.insert(
-                    (span.start, span.end),
-                    CallTarget::Builtin("col.map".to_string()),
-                );
+                self.info
+                    .call_targets
+                    .insert(span.id, CallTarget::Builtin("col.map".to_string()));
                 return Ok(out_vec);
             }
             (Type::Vec(elem) | Type::Slice(elem), "filter") => {
@@ -1169,10 +1144,9 @@ impl Checker {
                 )?;
                 let out_vec = Type::Vec(elem.clone());
                 self.register_generic_type(&out_vec);
-                self.call_targets.insert(
-                    (span.start, span.end),
-                    CallTarget::Builtin("col.filter".to_string()),
-                );
+                self.info
+                    .call_targets
+                    .insert(span.id, CallTarget::Builtin("col.filter".to_string()));
                 return Ok(out_vec);
             }
             (Type::Vec(elem) | Type::Slice(elem), "any" | "all") => {
@@ -1193,10 +1167,9 @@ impl Checker {
                     &[(*elem).as_ref().clone()],
                     Some(&Type::Bool),
                 )?;
-                self.call_targets.insert(
-                    (span.start, span.end),
-                    CallTarget::Builtin(format!("col.{}", method)),
-                );
+                self.info
+                    .call_targets
+                    .insert(span.id, CallTarget::Builtin(format!("col.{}", method)));
                 return Ok(Type::Bool);
             }
             (Type::Vec(elem) | Type::Slice(elem), "for_each") => {
@@ -1214,10 +1187,9 @@ impl Checker {
                     &[(*elem).as_ref().clone()],
                     Some(&Type::Unit),
                 )?;
-                self.call_targets.insert(
-                    (span.start, span.end),
-                    CallTarget::Builtin("col.for_each".to_string()),
-                );
+                self.info
+                    .call_targets
+                    .insert(span.id, CallTarget::Builtin("col.for_each".to_string()));
                 return Ok(Type::Unit);
             }
             (Type::Box(inner), "into_inner") => {
@@ -1239,10 +1211,9 @@ impl Checker {
                     }
                     _ => {}
                 }
-                self.call_targets.insert(
-                    (span.start, span.end),
-                    CallTarget::Builtin("Box.into_inner".to_string()),
-                );
+                self.info
+                    .call_targets
+                    .insert(span.id, CallTarget::Builtin("Box.into_inner".to_string()));
                 return Ok((**inner).clone());
             }
             (Type::Option(_), "is_some" | "is_none") => {
@@ -1252,10 +1223,9 @@ impl Checker {
                         span,
                     ));
                 }
-                self.call_targets.insert(
-                    (span.start, span.end),
-                    CallTarget::Builtin(format!("Option.{}", method)),
-                );
+                self.info
+                    .call_targets
+                    .insert(span.id, CallTarget::Builtin(format!("Option.{}", method)));
                 return Ok(Type::Bool);
             }
             (Type::Option(inner), "unwrap_or") => {
@@ -1273,10 +1243,9 @@ impl Checker {
                 }
                 let dty = self.check_expr(&args[0], Some(inner))?;
                 self.expect_or_coerce(inner, &dty, args[0].span)?;
-                self.call_targets.insert(
-                    (span.start, span.end),
-                    CallTarget::Builtin("Option.unwrap_or".to_string()),
-                );
+                self.info
+                    .call_targets
+                    .insert(span.id, CallTarget::Builtin("Option.unwrap_or".to_string()));
                 return Ok((**inner).clone());
             }
             (Type::Result(_, _), "is_ok" | "is_err") => {
@@ -1286,10 +1255,9 @@ impl Checker {
                         span,
                     ));
                 }
-                self.call_targets.insert(
-                    (span.start, span.end),
-                    CallTarget::Builtin(format!("Result.{}", method)),
-                );
+                self.info
+                    .call_targets
+                    .insert(span.id, CallTarget::Builtin(format!("Result.{}", method)));
                 return Ok(Type::Bool);
             }
             (Type::Result(ok, _), "unwrap_or") => {
@@ -1307,10 +1275,9 @@ impl Checker {
                 }
                 let dty = self.check_expr(&args[0], Some(ok))?;
                 self.expect_or_coerce(ok, &dty, args[0].span)?;
-                self.call_targets.insert(
-                    (span.start, span.end),
-                    CallTarget::Builtin("Result.unwrap_or".to_string()),
-                );
+                self.info
+                    .call_targets
+                    .insert(span.id, CallTarget::Builtin("Result.unwrap_or".to_string()));
                 return Ok((**ok).clone());
             }
             (Type::JoinHandle(inner), "join") => {
@@ -1332,10 +1299,9 @@ impl Checker {
                     }
                     _ => {}
                 }
-                self.call_targets.insert(
-                    (span.start, span.end),
-                    CallTarget::Builtin("JoinHandle.join".to_string()),
-                );
+                self.info
+                    .call_targets
+                    .insert(span.id, CallTarget::Builtin("JoinHandle.join".to_string()));
                 return Ok((**inner).clone());
             }
             (Type::Channel(inner), "send") => {
@@ -1344,10 +1310,9 @@ impl Checker {
                 }
                 let aty = self.check_expr(&args[0], Some(inner))?;
                 self.expect_or_coerce(inner, &aty, args[0].span)?;
-                self.call_targets.insert(
-                    (span.start, span.end),
-                    CallTarget::Builtin("Channel.send".to_string()),
-                );
+                self.info
+                    .call_targets
+                    .insert(span.id, CallTarget::Builtin("Channel.send".to_string()));
                 return Ok(Type::Unit);
             }
             (Type::Channel(inner), "recv") => {
@@ -1356,20 +1321,18 @@ impl Checker {
                 }
                 let opt = Type::Option(inner.clone());
                 self.register_generic_type(&opt);
-                self.call_targets.insert(
-                    (span.start, span.end),
-                    CallTarget::Builtin("Channel.recv".to_string()),
-                );
+                self.info
+                    .call_targets
+                    .insert(span.id, CallTarget::Builtin("Channel.recv".to_string()));
                 return Ok(opt);
             }
             (Type::Channel(_), "close") => {
                 if !args.is_empty() {
                     return Err(Diagnostic::error(".close() takes 0 arguments", span));
                 }
-                self.call_targets.insert(
-                    (span.start, span.end),
-                    CallTarget::Builtin("Channel.close".to_string()),
-                );
+                self.info
+                    .call_targets
+                    .insert(span.id, CallTarget::Builtin("Channel.close".to_string()));
                 return Ok(Type::Unit);
             }
             (Type::Mutex(inner), "with") => {
@@ -1397,10 +1360,9 @@ impl Checker {
                         span,
                     ));
                 }
-                self.call_targets.insert(
-                    (span.start, span.end),
-                    CallTarget::Builtin("Mutex.with".to_string()),
-                );
+                self.info
+                    .call_targets
+                    .insert(span.id, CallTarget::Builtin("Mutex.with".to_string()));
                 return Ok(ret_ty);
             }
             (Type::Mutex(inner), "get") => {
@@ -1416,10 +1378,9 @@ impl Checker {
                         span,
                     ));
                 }
-                self.call_targets.insert(
-                    (span.start, span.end),
-                    CallTarget::Builtin("Mutex.get".to_string()),
-                );
+                self.info
+                    .call_targets
+                    .insert(span.id, CallTarget::Builtin("Mutex.get".to_string()));
                 return Ok((**inner).clone());
             }
             (Type::Mutex(inner), "set") => {
@@ -1428,20 +1389,18 @@ impl Checker {
                 }
                 let aty = self.check_expr(&args[0], Some(inner))?;
                 self.expect_or_coerce(inner, &aty, args[0].span)?;
-                self.call_targets.insert(
-                    (span.start, span.end),
-                    CallTarget::Builtin("Mutex.set".to_string()),
-                );
+                self.info
+                    .call_targets
+                    .insert(span.id, CallTarget::Builtin("Mutex.set".to_string()));
                 return Ok(Type::Unit);
             }
             (Type::RawPtr { .. }, "is_null") => {
                 if !args.is_empty() {
                     return Err(Diagnostic::error(".is_null() takes 0 arguments", span));
                 }
-                self.call_targets.insert(
-                    (span.start, span.end),
-                    CallTarget::Builtin("ptr.is_null".to_string()),
-                );
+                self.info
+                    .call_targets
+                    .insert(span.id, CallTarget::Builtin("ptr.is_null".to_string()));
                 return Ok(Type::Bool);
             }
             (Type::RawPtr { .. }, "offset") => {
@@ -1458,10 +1417,9 @@ impl Checker {
                 if !nty.is_integer() {
                     return Err(Diagnostic::error("offset must be an integer", args[0].span));
                 }
-                self.call_targets.insert(
-                    (span.start, span.end),
-                    CallTarget::Builtin("ptr.offset".to_string()),
-                );
+                self.info
+                    .call_targets
+                    .insert(span.id, CallTarget::Builtin("ptr.offset".to_string()));
                 return Ok(base_ty);
             }
             (Type::Tensor, _) => {
@@ -1527,8 +1485,8 @@ impl Checker {
                                 let aty = self.check_expr(arg, Some(expected_ty))?;
                                 self.expect_or_coerce(expected_ty, &aty, arg.span)?;
                             }
-                            self.call_targets.insert(
-                                (span.start, span.end),
+                            self.info.call_targets.insert(
+                                span.id,
                                 CallTarget::EnumVariant {
                                     enum_name: mangled.clone(),
                                     variant_name: method.to_string(),
@@ -1601,8 +1559,9 @@ impl Checker {
                 let aty = self.check_expr(arg, Some(pty))?;
                 self.expect_or_coerce(pty, &aty, arg.span)?;
             }
-            self.call_targets
-                .insert((span.start, span.end), CallTarget::AssocFn { c_name });
+            self.info
+                .call_targets
+                .insert(span.id, CallTarget::AssocFn { c_name });
             return Ok(sig.return_type);
         }
 
@@ -1719,8 +1678,8 @@ impl Checker {
             self.expect_or_coerce(pty, &aty, arg.span)?;
         }
 
-        self.call_targets.insert(
-            (span.start, span.end),
+        self.info.call_targets.insert(
+            span.id,
             CallTarget::Method {
                 c_name,
                 receiver: recv_kind,
@@ -1905,8 +1864,8 @@ impl Checker {
         };
 
         self.register_generic_type(&ret);
-        self.call_targets.insert(
-            (span.start, span.end),
+        self.info.call_targets.insert(
+            span.id,
             CallTarget::Builtin(format!("std.{}.{}", mod_name, method)),
         );
         Ok(ret)

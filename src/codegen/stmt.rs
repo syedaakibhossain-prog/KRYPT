@@ -1,6 +1,7 @@
 use crate::types::Type;
 
 use super::*;
+use crate::hir::{MatchArm, Stmt, StmtKind};
 
 impl<'a> Codegen<'a> {
     pub(super) fn emit_block(&mut self, stmts: &[Stmt]) {
@@ -56,13 +57,10 @@ impl<'a> Codegen<'a> {
 
     pub(super) fn emit_stmt(&mut self, stmt: &Stmt) {
         match &stmt.kind {
-            StmtKind::Let { name, value, .. } => {
-                let ty = self
-                    .cur_info
-                    .let_types
-                    .get(&(stmt.span.start, stmt.span.end))
-                    .cloned()
-                    .unwrap_or_else(|| self.expr_type(value));
+            StmtKind::Let {
+                name, ty, value, ..
+            } => {
+                let ty = ty.clone();
                 let val_c = if let (Type::Slice(_), ExprKind::Borrow { expr: inner, .. }) =
                     (&ty, &value.kind)
                 {
@@ -281,7 +279,12 @@ impl<'a> Codegen<'a> {
                 self.indent -= 1;
                 self.line("}");
             }
-            StmtKind::For { var, iter, body } => match iter {
+            StmtKind::For {
+                var,
+                iter,
+                body,
+                element,
+            } => match iter {
                 ForIter::Range {
                     start,
                     end,
@@ -323,10 +326,10 @@ impl<'a> Codegen<'a> {
                     let is_ref = matches!(col_ty, Type::Ref { .. });
                     let base = peel_ref_type(&col_ty);
                     let acc = if is_ref { "->" } else { "." };
-                    let (ptr_field, elem_ty) = match base {
-                        Type::Vec(e) => ("data", (**e).clone()),
-                        Type::Slice(e) => ("ptr", (**e).clone()),
-                        _ => ("data", Type::I64),
+                    let ptr_field = if matches!(base, Type::Slice(_)) {
+                        "ptr"
+                    } else {
+                        "data"
                     };
                     let idx_tmp = self.fresh_tmp("idx");
                     let col_tmp = self.fresh_tmp("col");
@@ -346,7 +349,7 @@ impl<'a> Codegen<'a> {
                     self.indent += 1;
                     self.line(&format!(
                         "{} {} = {}{}{}[{}];",
-                        c_type(&elem_ty),
+                        c_type(element),
                         c_var,
                         col_tmp,
                         acc,
@@ -366,8 +369,12 @@ impl<'a> Codegen<'a> {
                     self.line("}");
                 }
             },
-            StmtKind::Match { scrutinee, arms } => {
-                self.emit_match(scrutinee, arms);
+            StmtKind::Match {
+                scrutinee,
+                arms,
+                exhaustive,
+            } => {
+                self.emit_match(scrutinee, arms, *exhaustive);
             }
             StmtKind::Expr(expr) => {
                 let c = self.emit_expr(expr);
@@ -383,57 +390,7 @@ impl<'a> Codegen<'a> {
         }
     }
 
-    pub(super) fn is_match_exhaustive(&self, base_ty: &Type, arms: &[MatchArm]) -> bool {
-        let mut seen_variants = BTreeSet::new();
-        let mut seen_bools = (false, false);
-
-        for arm in arms {
-            match &arm.pattern {
-                Pattern::Wildcard => return true,
-                Pattern::Bool(b) => {
-                    if *b {
-                        seen_bools.1 = true;
-                    } else {
-                        seen_bools.0 = true;
-                    }
-                }
-                Pattern::Ident(name) => {
-                    if name == "None" && matches!(base_ty, Type::Option(_)) {
-                        seen_variants.insert("None".to_string());
-                    } else if let Type::Enum(ename) = base_ty {
-                        if self
-                            .checked
-                            .enums
-                            .get(ename)
-                            .map_or(false, |e| e.variants.iter().any(|v| &v.name == name))
-                        {
-                            seen_variants.insert(name.clone());
-                        } else {
-                            return true;
-                        }
-                    } else {
-                        return true;
-                    }
-                }
-                Pattern::Variant { name, .. } => {
-                    seen_variants.insert(name.clone());
-                }
-                Pattern::Int(_) | Pattern::Str(_) => {}
-            }
-        }
-
-        match base_ty {
-            Type::Bool => seen_bools.0 && seen_bools.1,
-            Type::Option(_) => seen_variants.contains("Some") && seen_variants.contains("None"),
-            Type::Result(_, _) => seen_variants.contains("Ok") && seen_variants.contains("Err"),
-            Type::Enum(ename) => self.checked.enums.get(ename).map_or(false, |e| {
-                !e.variants.is_empty() && e.variants.iter().all(|v| seen_variants.contains(&v.name))
-            }),
-            _ => false,
-        }
-    }
-
-    pub(super) fn emit_match(&mut self, scrutinee: &Expr, arms: &[MatchArm]) {
+    pub(super) fn emit_match(&mut self, scrutinee: &Expr, arms: &[MatchArm], exhaustive: bool) {
         let scrut_ty = self.expr_type(scrutinee);
         let is_rvalue_owned = !matches!(
             scrutinee.kind,
@@ -452,7 +409,6 @@ impl<'a> Codegen<'a> {
             self.register_temp_owned(tmp.clone(), scrut_ty.clone());
         }
         let acc = if is_ref { "->" } else { "." };
-        let exhaustive = self.is_match_exhaustive(&base_ty, arms);
 
         for (i, arm) in arms.iter().enumerate() {
             let cond = self.pattern_condition(&tmp, acc, &base_ty, &arm.pattern);

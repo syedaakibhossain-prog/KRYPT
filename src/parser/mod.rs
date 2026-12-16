@@ -7,16 +7,27 @@ mod items;
 mod stmt;
 
 pub fn parse(tokens: &[Token]) -> Result<Module, Diagnostic> {
-    let mut parser = Parser { tokens, pos: 0 };
+    let mut parser = Parser {
+        tokens,
+        pos: 0,
+        ordinal: 0,
+    };
     parser.parse_module()
 }
 
 struct Parser<'a> {
     tokens: &'a [Token],
     pos: usize,
+    ordinal: u32,
 }
 
 impl<'a> Parser<'a> {
+    fn node(&mut self, mut span: Span) -> Span {
+        self.ordinal += 1;
+        span.id.ordinal = self.ordinal;
+        span
+    }
+
     fn current(&self) -> &Token {
         self.tokens
             .get(self.pos)

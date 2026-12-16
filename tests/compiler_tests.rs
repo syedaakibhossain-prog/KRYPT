@@ -1072,17 +1072,9 @@ def main():
     );
 }
 
-fn try_compile_and_run(test_name: &str, src: &str) -> Option<std::process::Output> {
+fn compile_and_run(test_name: &str, src: &str) -> std::process::Output {
     let c_code =
         compile_to_c(src).unwrap_or_else(|e| panic!("{}: compile failed: {}", test_name, e));
-    let gcc_ok = std::process::Command::new("gcc")
-        .arg("--version")
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false);
-    if !gcc_ok {
-        return None;
-    }
     let id = format!("{}_{}", std::process::id(), test_name);
     let c_path = std::env::temp_dir().join(format!("krypt_test_{}.c", id));
     let exe_suffix = if cfg!(windows) { ".exe" } else { "" };
@@ -1100,8 +1092,9 @@ fn try_compile_and_run(test_name: &str, src: &str) -> Option<std::process::Outpu
     if !cfg!(windows) {
         gcc.arg("-pthread");
     }
-    let cc = gcc.output().expect("run gcc");
+    let cc = gcc.output();
     let _ = std::fs::remove_file(&c_path);
+    let cc = cc.unwrap_or_else(|e| panic!("{test_name}: native tests require gcc on PATH: {e}"));
     assert!(
         cc.status.success(),
         "{}: gcc failed:\n{}\n--- C ---\n{}",
@@ -1113,7 +1106,7 @@ fn try_compile_and_run(test_name: &str, src: &str) -> Option<std::process::Outpu
         .output()
         .expect("run compiled test binary");
     let _ = std::fs::remove_file(&exe_path);
-    Some(out)
+    out
 }
 
 #[test]
@@ -1144,13 +1137,12 @@ def main():
     let list = Cons(1, Box.new(Cons(2, Box.new(Cons(3, Box.new(Nil))))))
     println("slice={} list={}", sum_slice(&v), sum_list(&list))
 "#;
-    if let Some(out) = try_compile_and_run("slice_box", src) {
-        assert!(out.status.success());
-        assert_eq!(
-            String::from_utf8_lossy(&out.stdout).trim(),
-            "slice=60 list=6"
-        );
-    }
+    let out = compile_and_run("slice_box", src);
+    assert!(out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "slice=60 list=6"
+    );
 }
 
 #[test]
@@ -1172,10 +1164,9 @@ def main():
         .map(|n| double(n, 0))
     println("{} {} {}", x, evens_doubled[0], evens_doubled[1])
 "#;
-    if let Some(out) = try_compile_and_run("kw_shadow_chain", src) {
-        assert!(out.status.success());
-        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "shadow 4 8");
-    }
+    let out = compile_and_run("kw_shadow_chain", src);
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "shadow 4 8");
 }
 
 #[test]
@@ -1209,10 +1200,9 @@ def main():
         total += tmp.len()
     println("ok {} {}", s, total)
 "#;
-    if let Some(out) = try_compile_and_run("eq_reassign_loop", src) {
-        assert!(out.status.success());
-        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "ok alpha 12");
-    }
+    let out = compile_and_run("eq_reassign_loop", src);
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "ok alpha 12");
 }
 
 #[test]
@@ -1228,24 +1218,22 @@ def main() -> Result[(), str]:
             return Err("none")
     return Ok(())
 "#;
-    if let Some(out) = try_compile_and_run("result_main_ok", ok_src) {
-        assert!(out.status.success());
-        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "got 42");
-    }
+    let out = compile_and_run("result_main_ok", ok_src);
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "got 42");
 
     let err_src = r#"
 def main() -> Result[(), str]:
     return Err("boom")
 "#;
-    if let Some(out) = try_compile_and_run("result_main_err", err_src) {
-        assert!(!out.status.success());
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(
-            stderr.contains("Error: boom"),
-            "unexpected stderr: {}",
-            stderr
-        );
-    }
+    let out = compile_and_run("result_main_err", err_src);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("Error: boom"),
+        "unexpected stderr: {}",
+        stderr
+    );
 }
 
 #[test]
@@ -1441,14 +1429,13 @@ def main():
     assert(fallible(false).unwrap_or(77) == 77, "Result unwrap_or err")
     println("phase1 ok")
 "#;
-    if let Some(out) = try_compile_and_run("phase1_consistency", src) {
-        assert!(
-            out.status.success(),
-            "stderr: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "phase1 ok");
-    }
+    let out = compile_and_run("phase1_consistency", src);
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "phase1 ok");
 }
 
 #[test]
@@ -1518,14 +1505,13 @@ def main():
     assert(left.len() == 5, "left mutated after parallel")
     println("parallel ok")
 "#;
-    if let Some(out) = try_compile_and_run("parallel_spawn_channel_mutex", src) {
-        assert!(
-            out.status.success(),
-            "stderr: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "parallel ok");
-    }
+    let out = compile_and_run("parallel_spawn_channel_mutex", src);
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "parallel ok");
 }
 
 #[test]
@@ -1547,14 +1533,13 @@ def main():
     assert(ch.recv().unwrap_or(0) == 7, "auto-joined child sent message")
     println("autojoin ok")
 "#;
-    if let Some(out) = try_compile_and_run("parallel_autojoin", src) {
-        assert!(
-            out.status.success(),
-            "stderr: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "autojoin ok");
-    }
+    let out = compile_and_run("parallel_autojoin", src);
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "autojoin ok");
 }
 
 #[test]
@@ -1683,18 +1668,16 @@ def main() -> i64:
         bin = bin_str
     );
 
-    let out = try_compile_and_run("tensor_ops_persistence", &src);
+    let o = compile_and_run("tensor_ops_persistence", &src);
     let _ = std::fs::remove_file(&csv_path);
     let _ = std::fs::remove_file(&bin_path);
-    if let Some(o) = out {
-        assert!(
-            o.status.success(),
-            "stdout: {}, stderr: {}",
-            String::from_utf8_lossy(&o.stdout),
-            String::from_utf8_lossy(&o.stderr)
-        );
-        assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "tensor ok");
-    }
+    assert!(
+        o.status.success(),
+        "stdout: {}, stderr: {}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "tensor ok");
 }
 
 #[test]
@@ -1765,15 +1748,14 @@ def main() -> i64:
             println("err: {}", e)
             return 1
 "#;
-    if let Some(o) = try_compile_and_run("ml_tape_autograd", src) {
-        assert!(
-            o.status.success(),
-            "stdout: {}, stderr: {}",
-            String::from_utf8_lossy(&o.stdout),
-            String::from_utf8_lossy(&o.stderr)
-        );
-        assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "autograd ok");
-    }
+    let o = compile_and_run("ml_tape_autograd", src);
+    assert!(
+        o.status.success(),
+        "stdout: {}, stderr: {}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "autograd ok");
 }
 
 #[test]
@@ -1808,4 +1790,195 @@ def bad(t: &Tensor):
 "#;
     let err = check_source(immut_std).expect_err("standardize on &Tensor must fail");
     assert!(err.message.contains("immutable") || err.message.contains("cannot"));
+}
+
+#[test]
+fn loop_edges_preserve_ownership() {
+    let prefix = "def take(s: String):\n    return\n\ndef test_move(s: String) -> bool:\n    return true\n\ndef main():\n    let mut s = String.from(\"x\")\n";
+    for body in [
+        "    for i in 0..2:\n        take(s)\n        continue",
+        "    while test_move(s):\n        continue",
+        "    if test_move(s):\n        return\n    take(s)",
+        "    for i in 0..2:\n        match i:\n            case 0:\n                take(s)\n                continue\n            case _:\n                break",
+        "    while true:\n        if true:\n            take(s)\n            continue",
+        "    for i in 0..2:\n        if i == 1:\n            take(s)\n            break\n    take(s)",
+        "    for i in 0..2:\n        while true:\n            take(s)\n            break",
+        "    take(s)\n    for i in 0..0:\n        s = String.from(\"new\")\n    take(s)",
+    ] {
+        let err = check_source(&format!("{prefix}{body}\n")).expect_err(body);
+        assert!(err.message.contains("mov"), "{body}: {err}");
+    }
+    for body in [
+        "    for i in 0..2:\n        take(s)\n        s = String.from(\"new\")\n        continue\n    take(s)",
+        "    while true:\n        take(s)\n        break",
+        "    while true:\n        take(s)\n        return\n    take(s)",
+        "    for i in 0..2:\n        let t = String.from(\"t\")\n        take(t)\n        continue",
+    ] {
+        check_source(&format!("{prefix}{body}\n")).unwrap_or_else(|e| panic!("{body}: {e}"));
+    }
+}
+
+#[test]
+fn rejects_reference_escape_through_local_aliases() {
+    for body in [
+        "def bad() -> &i64:\n    let x = 5\n    let r = &x\n    return r",
+        "def bad() -> &i64:\n    let x = 5\n    let r = &x\n    let alias = r\n    return alias",
+        "def bad() -> Option[&i64]:\n    let x = 5\n    let r = &x\n    return Some(r)",
+        "struct Holder:\n    item: &i64\n\ndef bad() -> Holder:\n    let x = 5\n    return Holder(item: &x)",
+        "def bad() -> &[i64]:\n    let xs = [1, 2]\n    let view: &[i64] = &xs\n    return view",
+    ] {
+        let err = check_source(&format!("{body}\n\ndef main():\n    return\n")).expect_err(body);
+        assert!(err.message.contains("local variable"), "{body}: {err}");
+    }
+}
+
+#[test]
+fn slice_keeps_owner_borrowed() {
+    let err = check_source("def main():\n    let mut xs = [1, 2]\n    let view: &[i64] = &xs\n    xs.push(3)\n    println(\"{}\", view.len())\n").expect_err("mutated a borrowed vector");
+    assert!(err.message.contains("borrow"), "{err}");
+}
+
+#[test]
+fn cross_entropy_extreme_logits_and_soft_labels() {
+    let src = r#"
+import std.ml
+
+def main() -> Result[(), str]:
+    let x = Tensor.from_vec(2, 2, [1000.0, -1000.0, 0.0, 0.0])?
+    let y = Tensor.from_vec(2, 2, [0.0, 1.0, 0.25, 0.75])?
+    let mut t = Tape.new()
+    let a = t.param(&x)
+    let b = t.input(&y)
+    let loss = t.cross_entropy_loss(a, b)
+    t.backward(loss)
+    let v = t.value(loss)
+    let g = t.grad(a)
+    assert(v.at(0, 0) > 1000.34657 and v.at(0, 0) < 1000.34658, "stable loss")
+    assert(g.at(0, 0) == 0.5 and g.at(0, 1) == -0.5, "extreme gradient")
+    assert(g.at(1, 0) == 0.125 and g.at(1, 1) == -0.125, "soft gradient")
+    return Ok(())
+"#;
+    let out = compile_and_run("stable_ce", src);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn cross_entropy_rejects_bad_targets() {
+    for (cols, values) in [
+        (1, "2.0"),
+        (1, "-1.0"),
+        (1, "0.5"),
+        (2, "0.7, 0.6"),
+        (2, "-0.1, 1.1"),
+    ] {
+        let src = format!(
+            r#"
+import std.ml
+
+def main() -> Result[(), str]:
+    let x = Tensor.zeros(1, 2)
+    let y = Tensor.from_vec(1, {cols}, [{values}])?
+    let mut t = Tape.new()
+    let a = t.param(&x)
+    let b = t.input(&y)
+    let loss = t.cross_entropy_loss(a, b)
+    return Ok(())
+"#
+        );
+        let out = compile_and_run("bad_ce", &src);
+        assert!(!out.status.success(), "accepted {values}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("target"),
+            "{out:?}"
+        );
+    }
+}
+
+#[test]
+fn allows_direct_reference_forwarding_and_scoped_slices() {
+    check_source(
+        r#"
+def forward(x: &i64) -> &i64:
+    return x
+
+def main():
+    let mut xs = [1, 2]
+    if true:
+        let view: &[i64] = &xs
+        println("{}", view.len())
+    xs.push(3)
+"#,
+    )
+    .unwrap();
+}
+
+#[test]
+fn executes_loop_move_reinitialization_and_cleanup() {
+    let out = compile_and_run(
+        "loop_cleanup",
+        r#"
+def take(s: String):
+    assert(s.len() == 1, "live string")
+
+def main():
+    let mut s = String.from("a")
+    for i in 0..4:
+        let local = String.from("temp")
+        take(s)
+        if i == 3:
+            break
+        s = String.from("b")
+        continue
+    println("ok")
+"#,
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "ok");
+}
+
+#[test]
+fn rejects_invalid_tensor_shapes_metrics_and_adam_steps() {
+    for (call, expected) in [
+        (
+            "let t = Tensor.zeros(4611686018427387904, 4)",
+            "invalid Tensor shape",
+        ),
+        (
+            "let t = Tensor.zeros(1, 0)\n    let acc = std.ml.accuracy(&t, &g)",
+            "accuracy shape",
+        ),
+        (
+            "std.ml.adam_step(&mut p, &g, &mut m, &mut v, 0.01, 0)",
+            "positive step",
+        ),
+        (
+            "let t = Tensor.zeros(1, 2)\n    let acc = std.ml.accuracy(&t, &bad)",
+            "target class",
+        ),
+    ] {
+        let src = format!(
+            r#"
+import std.ml
+
+def main():
+    let mut p = Tensor.ones(1, 1)
+    let g = Tensor.ones(1, 1)
+    let mut m = Tensor.zeros(1, 1)
+    let mut v = Tensor.zeros(1, 1)
+    let mut bad = Tensor.ones(1, 1)
+    bad.set(0, 0, 2.0)
+    {call}
+"#
+        );
+        let out = compile_and_run("invalid_ml_inputs", &src);
+        assert!(!out.status.success(), "{call}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(expected),
+            "{out:?}"
+        );
+    }
 }

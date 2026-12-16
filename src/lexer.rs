@@ -1,9 +1,20 @@
+use crate::source::FileId;
 use crate::span::{Diagnostic, Span};
 use crate::token::{Token, TokenKind};
 
 pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
-    let mut lexer = Lexer::new(source);
-    lexer.tokenize()
+    lex_file(source, FileId::ENTRY)
+}
+
+pub(crate) fn lex_file(source: &str, file: FileId) -> Result<Vec<Token>, Diagnostic> {
+    let mut tokens = Lexer::new(source).tokenize().map_err(|mut d| {
+        d.span.id.file = file;
+        d
+    })?;
+    for token in &mut tokens {
+        token.span.id.file = file;
+    }
+    Ok(tokens)
 }
 
 struct Lexer<'a> {

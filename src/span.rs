@@ -1,7 +1,17 @@
+use crate::source::FileId;
 use std::fmt;
+
+/// File-local parse order. Zero denotes a token or a synthetic location.
+/// Clones retain identity; generic instances have separate type tables.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, PartialOrd, Ord)]
+pub struct NodeId {
+    pub file: FileId,
+    pub(crate) ordinal: u32,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Span {
+    pub id: NodeId,
     pub start: usize,
     pub end: usize,
     pub line: usize,
@@ -11,6 +21,7 @@ pub struct Span {
 impl Span {
     pub fn new(start: usize, end: usize, line: usize, col: usize) -> Self {
         Self {
+            id: NodeId::default(),
             start,
             end,
             line,
@@ -19,7 +30,12 @@ impl Span {
     }
 
     pub fn merge(self, other: Span) -> Span {
+        debug_assert_eq!(self.id.file, other.id.file);
         Span {
+            id: NodeId {
+                file: self.id.file,
+                ordinal: 0,
+            },
             start: self.start.min(other.start),
             end: self.end.max(other.end),
             line: self.line,

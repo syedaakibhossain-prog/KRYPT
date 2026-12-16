@@ -134,10 +134,9 @@ impl Checker {
             }
         };
         self.register_generic_type(&ret);
-        self.call_targets.insert(
-            (span.start, span.end),
-            CallTarget::Builtin(format!("Tensor.{}", method)),
-        );
+        self.info
+            .call_targets
+            .insert(span.id, CallTarget::Builtin(format!("Tensor.{}", method)));
         Ok(ret)
     }
 
@@ -263,10 +262,9 @@ impl Checker {
             _ => return Ok(None),
         };
         self.register_generic_type(&ret);
-        self.call_targets.insert(
-            (span.start, span.end),
-            CallTarget::Builtin(format!("Tensor.{}", method)),
-        );
+        self.info
+            .call_targets
+            .insert(span.id, CallTarget::Builtin(format!("Tensor.{}", method)));
         Ok(Some(ret))
     }
 
@@ -354,10 +352,9 @@ impl Checker {
             _ => return Ok(None),
         };
         self.register_generic_type(&ret);
-        self.call_targets.insert(
-            (span.start, span.end),
-            CallTarget::Builtin(format!("Tape.{}", method)),
-        );
+        self.info
+            .call_targets
+            .insert(span.id, CallTarget::Builtin(format!("Tape.{}", method)));
         Ok(Some(ret))
     }
 
@@ -437,10 +434,9 @@ impl Checker {
             }
         };
         self.register_generic_type(&ret);
-        self.call_targets.insert(
-            (span.start, span.end),
-            CallTarget::Builtin(format!("std.ml.{}", method)),
-        );
+        self.info
+            .call_targets
+            .insert(span.id, CallTarget::Builtin(format!("std.ml.{}", method)));
         Ok(ret)
     }
 }

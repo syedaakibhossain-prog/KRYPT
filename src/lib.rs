@@ -1,12 +1,15 @@
 pub mod ast;
+pub mod cfg;
 pub mod checker;
 pub mod codegen;
 pub mod fmt;
+pub mod hir;
 pub mod lexer;
 pub mod loader;
 pub mod lsp;
 pub mod parser;
 pub mod project;
+pub mod source;
 pub mod span;
 pub mod token;
 pub mod types;
@@ -45,7 +48,7 @@ pub struct CompileOutput {
 pub fn check_file(path: &Path) -> Result<loader::LoadedProgram, String> {
     let loaded = loader::load_program(path).map_err(|e| e.render())?;
     checker::check_with_modules(&loaded.module, &loaded.module_aliases)
-        .map_err(|d| d.render(&loaded.entry_filename, &loaded.entry_source))?;
+        .map_err(|d| loaded.sources.render(&d))?;
     Ok(loaded)
 }
 
@@ -53,9 +56,10 @@ pub fn check_file_with_override(
     path: &Path,
     override_source: &str,
 ) -> Result<checker::CheckedModule, Diagnostic> {
-    let loaded =
-        loader::load_program_with_override(path, override_source).map_err(|e| e.diagnostic)?;
+    let loaded = loader::load_program_with_override(path, override_source)
+        .map_err(loader::LoadError::for_entry)?;
     checker::check_with_modules(&loaded.module, &loaded.module_aliases)
+        .map_err(|d| loaded.sources.for_entry(d))
 }
 
 pub fn compile_file_to_c(path: &Path) -> Result<(loader::LoadedProgram, String), String> {
@@ -82,7 +86,7 @@ fn compile_file_with_meta(
 ) -> Result<CompileOutput, String> {
     let loaded = loader::load_program(path).map_err(|e| e.render())?;
     let checked = checker::check_with_modules(&loaded.module, &loaded.module_aliases)
-        .map_err(|d| d.render(&loaded.entry_filename, &loaded.entry_source))?;
+        .map_err(|d| loaded.sources.render(&d))?;
     let needs_math = checked.needs_math;
     let needs_threads = checked.needs_threads;
     let c_code = emit(&loaded.module, &checked);

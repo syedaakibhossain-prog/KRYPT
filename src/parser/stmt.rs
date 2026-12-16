@@ -29,7 +29,7 @@ impl<'a> Parser<'a> {
                 self.expect(&TokenKind::Newline, "newline after 'break'")?;
                 Ok(Stmt {
                     kind: StmtKind::Break,
-                    span: tok.span,
+                    span: self.node(tok.span),
                 })
             }
             TokenKind::Continue => {
@@ -37,7 +37,7 @@ impl<'a> Parser<'a> {
                 self.expect(&TokenKind::Newline, "newline after 'continue'")?;
                 Ok(Stmt {
                     kind: StmtKind::Continue,
-                    span: tok.span,
+                    span: self.node(tok.span),
                 })
             }
             TokenKind::If => self.parse_if(),
@@ -57,7 +57,7 @@ impl<'a> Parser<'a> {
         let end = body.last().map(|s| s.span).unwrap_or(start);
         Ok(Stmt {
             kind: StmtKind::Unsafe { body },
-            span: start.merge(end),
+            span: self.node(start.merge(end)),
         })
     }
 
@@ -68,7 +68,7 @@ impl<'a> Parser<'a> {
         let end = body.last().map(|s| s.span).unwrap_or(start);
         Ok(Stmt {
             kind: StmtKind::Parallel { body },
-            span: start.merge(end),
+            span: self.node(start.merge(end)),
         })
     }
 
@@ -98,7 +98,7 @@ impl<'a> Parser<'a> {
                 ty,
                 value,
             },
-            span: start.merge(end),
+            span: self.node(start.merge(end)),
         })
     }
 
@@ -108,7 +108,7 @@ impl<'a> Parser<'a> {
             self.advance();
             return Ok(Stmt {
                 kind: StmtKind::Return(None),
-                span: start,
+                span: self.node(start),
             });
         }
         let expr = self.parse_expr()?;
@@ -116,7 +116,7 @@ impl<'a> Parser<'a> {
         self.expect(&TokenKind::Newline, "newline after return")?;
         Ok(Stmt {
             kind: StmtKind::Return(Some(expr)),
-            span: start.merge(end),
+            span: self.node(start.merge(end)),
         })
     }
 
@@ -125,8 +125,8 @@ impl<'a> Parser<'a> {
         let cond = self.parse_expr()?;
         self.expect(&TokenKind::Colon, "':'")?;
         let body = self.parse_block()?;
+        let mut end = body.last().map_or(start, |stmt| stmt.span);
         let mut branches = vec![(cond, body)];
-        let mut end = start;
 
         while matches!(self.current().kind, TokenKind::Elif) {
             self.advance();
@@ -156,7 +156,7 @@ impl<'a> Parser<'a> {
                 branches,
                 else_body,
             },
-            span: start.merge(end),
+            span: self.node(start.merge(end)),
         })
     }
 
@@ -168,7 +168,7 @@ impl<'a> Parser<'a> {
         let end = body.last().map(|s| s.span).unwrap_or(start);
         Ok(Stmt {
             kind: StmtKind::While { cond, body },
-            span: start.merge(end),
+            span: self.node(start.merge(end)),
         })
     }
 
@@ -203,7 +203,7 @@ impl<'a> Parser<'a> {
         let end = body.last().map(|s| s.span).unwrap_or(start);
         Ok(Stmt {
             kind: StmtKind::For { var, iter, body },
-            span: start.merge(end),
+            span: self.node(start.merge(end)),
         })
     }
 
@@ -228,14 +228,14 @@ impl<'a> Parser<'a> {
             arms.push(MatchArm {
                 pattern,
                 body,
-                span: arm_start.merge(arm_end),
+                span: self.node(arm_start.merge(arm_end)),
             });
         }
 
         let end = self.expect(&TokenKind::Dedent, "dedent after match")?.span;
         Ok(Stmt {
             kind: StmtKind::Match { scrutinee, arms },
-            span: start.merge(end),
+            span: self.node(start.merge(end)),
         })
     }
 
@@ -350,14 +350,14 @@ impl<'a> Parser<'a> {
                     op,
                     value: rhs,
                 },
-                span,
+                span: self.node(span),
             })
         } else {
             let span = lhs.span;
             self.expect(&TokenKind::Newline, "newline after expression")?;
             Ok(Stmt {
                 kind: StmtKind::Expr(lhs),
-                span,
+                span: self.node(span),
             })
         }
     }

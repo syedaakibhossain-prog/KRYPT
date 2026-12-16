@@ -1,4 +1,4 @@
-# Krypt Language Specification (v0.4.0)
+# Krypt Language Specification (v0.5.0)
 
 **Krypt** (`.kr`) is a statically typed, compiled systems programming language combining **Pythonic readability** (significant indentation, `def`, `:`, concise type inference) with **Rust-inspired safety and zero-cost abstractions** (value semantics, ownership, simplified borrowing, algebraic data types, traits, monomorphized generics, pattern matching, and isolated `unsafe` FFI), compiling via C99 + GCC to native binaries.
 
@@ -73,6 +73,27 @@
 7. **Deterministic Drop**: Owned values (`String`, `Vec[T]`, `Box[T]`, structs/enums with owned fields) still in an `Owned` state at scope exit emit automatic cleanup calls before block exit, `break`, `continue`, `return`, or `?`.
 8. **Borrow-Aware Field Access**: Reading/borrowing fields or invoking non-mutating methods on non-`Copy` struct fields (`&s.field`, `s.field.as_str()`, `s.field.clone()`) does not move ownership; moving a non-`Copy` field out by value remains rejected, and `&mut` method/borrow validation traces nested field chains back to the root owner/reference.
 
+### Control flow and return coverage
+
+A function with a non-unit return type must return a compatible value on every path that reaches its end. The compiler checks this after resolving types and patterns.
+
+- Conditions run in source order. An `if` without an `else` has a path that skips the body.
+- A `match` without complete coverage has a path that skips every arm. In an exhaustive match, only the arm paths count. The checker and C backend use the same coverage decision.
+- A `for` loop evaluates its iterator once. A `continue` advances that iterator or reevaluates the nearest `while` condition. A `break` exits only the innermost loop.
+- Return checking conservatively allows zero iterations, even for a constant condition. A return inside a loop alone cannot establish coverage. A trailing `return` covers the remaining path.
+- An outer value moved during an iteration must be restored before the next iteration, including an explicit `continue`. A move before `break` can make the value unavailable after the loop.
+
+For example, the two cases below cover every Boolean input.
+
+```krypt
+def choose(flag: bool) -> i64:
+    match flag:
+        case true:
+            return 1
+        case false:
+            return 0
+```
+
 ---
 
 ## 5. Modules, Standard Library & FFI
@@ -98,4 +119,6 @@
 ## 7. Roadmap
 
 - **v0.1 – v0.4.0 (Implemented)**: Indentation-aware lexer, recursive-descent/Pratt parser, ownership & borrow checker (borrow-aware struct field reads & root mutability tracing), C99 RAII codegen, `impl` methods, traits, `&dyn Trait` vtable dispatch, monomorphized generics, `Vec[T]`/`&[T]`/`Box[T]`/`HashMap[K, V]`, mixed `String`/`str` & unit-enum equality, `Option`/`Result` helper methods, closures & higher-order collection methods, `unsafe:`/`*T`/`extern "C"`, multi-file `import` + `krypt.toml`, `?` operator, `std.fs`/`std.io`/`std.env`/`std.ml`, built-in `Tensor` & reverse-mode `Tape`/`Var` autograd with `.ktensor` persistence, structured `parallel:` / `spawn` / `Channel[T]` / `Mutex[T]` concurrency, `@test` runner (`kryptc test`), formatter (`kryptc fmt`), and multi-file LSP server (`kryptc lsp`).
-- **v0.5 (Next)**: Optional Cranelift/LLVM direct native backend alongside C99 output.
+- **v0.4.1** tightened loop ownership checks, reference returns and ML input validation.
+- **v0.5.0** introduces file and node IDs, typed statements and control-flow graphs for return checking. The compiler still emits C99.
+- **v0.6.0** will focus on ownership across control-flow edges, reference origins and explicit cleanup.

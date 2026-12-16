@@ -11,7 +11,7 @@ impl<'a> Parser<'a> {
             let span = start.merge(inner.span);
             return Ok(Expr {
                 kind: ExprKind::Spawn(Box::new(inner)),
-                span,
+                span: self.node(span),
             });
         }
         self.parse_or()
@@ -29,7 +29,7 @@ impl<'a> Parser<'a> {
                     left: Box::new(expr),
                     right: Box::new(right),
                 },
-                span,
+                span: self.node(span),
             };
         }
         Ok(expr)
@@ -47,7 +47,7 @@ impl<'a> Parser<'a> {
                     left: Box::new(expr),
                     right: Box::new(right),
                 },
-                span,
+                span: self.node(span),
             };
         }
         Ok(expr)
@@ -74,7 +74,7 @@ impl<'a> Parser<'a> {
                     left: Box::new(expr),
                     right: Box::new(right),
                 },
-                span,
+                span: self.node(span),
             };
         }
         Ok(expr)
@@ -97,7 +97,7 @@ impl<'a> Parser<'a> {
                     left: Box::new(expr),
                     right: Box::new(right),
                 },
-                span,
+                span: self.node(span),
             };
         }
         Ok(expr)
@@ -121,7 +121,7 @@ impl<'a> Parser<'a> {
                     left: Box::new(expr),
                     right: Box::new(right),
                 },
-                span,
+                span: self.node(span),
             };
         }
         Ok(expr)
@@ -138,7 +138,7 @@ impl<'a> Parser<'a> {
                     expr: Box::new(expr),
                     ty,
                 },
-                span,
+                span: self.node(span),
             };
         }
         Ok(expr)
@@ -156,7 +156,7 @@ impl<'a> Parser<'a> {
                         op: UnaryOp::Neg,
                         expr: Box::new(inner),
                     },
-                    span,
+                    span: self.node(span),
                 })
             }
             TokenKind::Not => {
@@ -168,7 +168,7 @@ impl<'a> Parser<'a> {
                         op: UnaryOp::Not,
                         expr: Box::new(inner),
                     },
-                    span,
+                    span: self.node(span),
                 })
             }
             TokenKind::Amp => {
@@ -186,7 +186,7 @@ impl<'a> Parser<'a> {
                         is_mut,
                         expr: Box::new(inner),
                     },
-                    span,
+                    span: self.node(span),
                 })
             }
             TokenKind::Star => {
@@ -195,7 +195,7 @@ impl<'a> Parser<'a> {
                 let span = tok.span.merge(inner.span);
                 Ok(Expr {
                     kind: ExprKind::Deref(Box::new(inner)),
-                    span,
+                    span: self.node(span),
                 })
             }
             _ => self.parse_postfix(),
@@ -253,7 +253,7 @@ impl<'a> Parser<'a> {
                         let end = type_args.last().map(|t| t.span).unwrap_or(expr.span);
                         expr = Expr {
                             kind: ExprKind::TypeApp { name, type_args },
-                            span: expr.span.merge(end),
+                            span: self.node(expr.span.merge(end)),
                         };
                     } else {
                         self.advance(); // '['
@@ -265,7 +265,7 @@ impl<'a> Parser<'a> {
                                 target: Box::new(expr),
                                 index: Box::new(index),
                             },
-                            span,
+                            span: self.node(span),
                         };
                     }
                 }
@@ -307,7 +307,7 @@ impl<'a> Parser<'a> {
                                 type_args,
                                 fields,
                             },
-                            span,
+                            span: self.node(span),
                         };
                     } else {
                         self.advance(); // '('
@@ -332,7 +332,7 @@ impl<'a> Parser<'a> {
                                 callee: Box::new(expr),
                                 args,
                             },
-                            span,
+                            span: self.node(span),
                         };
                     }
                 }
@@ -341,7 +341,7 @@ impl<'a> Parser<'a> {
                     let span = expr.span.merge(end);
                     expr = Expr {
                         kind: ExprKind::Try(Box::new(expr)),
-                        span,
+                        span: self.node(span),
                     };
                 }
                 TokenKind::Dot => {
@@ -371,7 +371,7 @@ impl<'a> Parser<'a> {
                                 method: member,
                                 args,
                             },
-                            span,
+                            span: self.node(span),
                         };
                     } else {
                         let span = expr.span.merge(mspan);
@@ -380,7 +380,7 @@ impl<'a> Parser<'a> {
                                 object: Box::new(expr),
                                 field: member,
                             },
-                            span,
+                            span: self.node(span),
                         };
                     }
                 }
@@ -397,49 +397,49 @@ impl<'a> Parser<'a> {
                 self.advance();
                 Ok(Expr {
                     kind: ExprKind::Int(v),
-                    span: tok.span,
+                    span: self.node(tok.span),
                 })
             }
             TokenKind::Float(v) => {
                 self.advance();
                 Ok(Expr {
                     kind: ExprKind::Float(v),
-                    span: tok.span,
+                    span: self.node(tok.span),
                 })
             }
             TokenKind::True => {
                 self.advance();
                 Ok(Expr {
                     kind: ExprKind::Bool(true),
-                    span: tok.span,
+                    span: self.node(tok.span),
                 })
             }
             TokenKind::False => {
                 self.advance();
                 Ok(Expr {
                     kind: ExprKind::Bool(false),
-                    span: tok.span,
+                    span: self.node(tok.span),
                 })
             }
             TokenKind::Str(s) => {
                 self.advance();
                 Ok(Expr {
                     kind: ExprKind::Str(s),
-                    span: tok.span,
+                    span: self.node(tok.span),
                 })
             }
             TokenKind::SelfVal => {
                 self.advance();
                 Ok(Expr {
                     kind: ExprKind::SelfVal,
-                    span: tok.span,
+                    span: self.node(tok.span),
                 })
             }
             TokenKind::Ident(name) => {
                 self.advance();
                 Ok(Expr {
                     kind: ExprKind::Var(name),
-                    span: tok.span,
+                    span: self.node(tok.span),
                 })
             }
             TokenKind::LBracket => {
@@ -461,7 +461,7 @@ impl<'a> Parser<'a> {
                 let end = self.expect(&TokenKind::RBracket, "']'")?.span;
                 Ok(Expr {
                     kind: ExprKind::VecLit(elements),
-                    span: tok.span.merge(end),
+                    span: self.node(tok.span.merge(end)),
                 })
             }
             TokenKind::Pipe => {
@@ -506,7 +506,7 @@ impl<'a> Parser<'a> {
                         ret,
                         body: Box::new(body),
                     },
-                    span: tok.span.merge(end),
+                    span: self.node(tok.span.merge(end)),
                 })
             }
             TokenKind::LParen => {
@@ -515,7 +515,7 @@ impl<'a> Parser<'a> {
                     let end = self.advance().span;
                     return Ok(Expr {
                         kind: ExprKind::Unit,
-                        span: tok.span.merge(end),
+                        span: self.node(tok.span.merge(end)),
                     });
                 }
                 let inner = self.parse_expr()?;

@@ -246,22 +246,23 @@ fn check_for_lsp(uri: &str, text: &str) -> Result<CheckedModule, crate::span::Di
 
 fn uri_to_path(uri: &str) -> Option<std::path::PathBuf> {
     let rest = uri.strip_prefix("file://")?;
-    let mut decoded = String::with_capacity(rest.len());
+    let mut decoded = Vec::with_capacity(rest.len());
     let bytes = rest.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' && i + 2 < bytes.len() {
             if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
                 if let Ok(val) = u8::from_str_radix(hex, 16) {
-                    decoded.push(val as char);
+                    decoded.push(val);
                     i += 3;
                     continue;
                 }
             }
         }
-        decoded.push(bytes[i] as char);
+        decoded.push(bytes[i]);
         i += 1;
     }
+    let mut decoded = String::from_utf8(decoded).ok()?;
     // Strip leading '/' on Windows drive paths like `/C:/foo`
     if decoded.len() >= 3
         && decoded.starts_with('/')
@@ -348,8 +349,14 @@ fn hover_info_at(checked: &CheckedModule, text: &str, offset: usize) -> Option<S
         .iter()
         .map(|mf| &mf.info)
         .chain(checked.closures.iter().map(|c| &c.info))
+        .chain(checked.spawns.iter().map(|s| &s.info))
     {
-        for (&(start, end), ty) in &info.expr_types {
+        for node in info.expr_types.values() {
+            let crate::span::Span { start, end, id, .. } = node.span;
+            if id.file != crate::source::FileId::ENTRY {
+                continue;
+            }
+            let ty = &node.ty;
             if start <= offset && offset < end {
                 let len = end - start;
                 if best_expr.map(|(blen, _)| len < blen).unwrap_or(true) {
@@ -357,7 +364,12 @@ fn hover_info_at(checked: &CheckedModule, text: &str, offset: usize) -> Option<S
                 }
             }
         }
-        for (&(start, end), ty) in &info.let_types {
+        for node in info.let_types.values() {
+            let crate::span::Span { start, end, id, .. } = node.span;
+            if id.file != crate::source::FileId::ENTRY {
+                continue;
+            }
+            let ty = &node.ty;
             if start <= offset && offset < end {
                 let len = end - start;
                 if best_let.map(|(blen, _)| len < blen).unwrap_or(true) {

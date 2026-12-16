@@ -12,27 +12,8 @@ mod ml;
 mod stmt;
 mod types;
 
-#[derive(Debug, Clone)]
-pub enum CallTarget {
-    Direct(String),
-    FnValue,
-    Method {
-        c_name: String,
-        receiver: ReceiverKind,
-    },
-    DynMethod {
-        trait_name: String,
-        method: String,
-    },
-    AssocFn {
-        c_name: String,
-    },
-    EnumVariant {
-        enum_name: String,
-        variant_name: String,
-    },
-    Builtin(String),
-}
+use crate::hir::TypedNode;
+pub use crate::hir::{CallTarget, FnTypeInfo};
 
 #[derive(Debug, Clone)]
 pub struct DynTraitMethod {
@@ -64,19 +45,6 @@ pub struct SpawnDef {
     pub result_ty: Type,
     pub captures: Vec<SpawnCapture>,
     pub info: FnTypeInfo,
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct FnTypeInfo {
-    pub expr_types: HashMap<(usize, usize), Type>,
-    pub let_types: HashMap<(usize, usize), Type>,
-    pub call_targets: HashMap<(usize, usize), CallTarget>,
-    pub struct_init_names: HashMap<(usize, usize), String>,
-    pub enum_variant_types: HashMap<(usize, usize), String>,
-    pub closure_ids: HashMap<(usize, usize), String>,
-    pub fn_value_refs: HashMap<(usize, usize), String>,
-    pub dyn_coercions: HashMap<(usize, usize), (String, String)>,
-    pub spawn_ids: HashMap<(usize, usize), String>,
 }
 
 #[derive(Debug, Clone)]
@@ -124,7 +92,8 @@ pub struct MonoFn {
     pub sig: FnSig,
     pub receiver: Option<ReceiverKind>,
     pub self_ty: Option<Type>,
-    pub body: Vec<Stmt>,
+    pub body: crate::hir::Block,
+    pub cfg: crate::cfg::ControlFlowGraph,
     pub type_subst: BTreeMap<String, Type>,
     pub info: FnTypeInfo,
 }
@@ -134,6 +103,14 @@ enum OwnershipState {
     Owned,
     Moved(Span),
     MaybeMoved(Span),
+}
+
+type MoveStates = Vec<HashMap<String, OwnershipState>>;
+
+struct LoopStates {
+    entry: MoveStates,
+    // Include the zero-iteration path and merge each explicit break into it.
+    exits: MoveStates,
 }
 
 #[derive(Debug, Clone)]
@@ -195,15 +172,7 @@ pub fn check_with_modules(
         mutex_types: BTreeSet::new(),
         spawns: Vec::new(),
         fn_types: BTreeSet::new(),
-        expr_types: HashMap::new(),
-        let_types: HashMap::new(),
-        call_targets: HashMap::new(),
-        struct_init_names: HashMap::new(),
-        enum_variant_types: HashMap::new(),
-        closure_ids: HashMap::new(),
-        fn_value_refs: HashMap::new(),
-        dyn_coercions: HashMap::new(),
-        spawn_ids: HashMap::new(),
+        info: FnTypeInfo::default(),
         dyn_traits: BTreeMap::new(),
         dyn_vtable_impls: BTreeMap::new(),
         scopes: Vec::new(),
@@ -214,7 +183,7 @@ pub fn check_with_modules(
         current_return: Type::Unit,
         current_self_ty: None,
         current_type_subst: BTreeMap::new(),
-        loop_depth: 0,
+        loops: Vec::new(),
         unsafe_depth: 0,
         needs_math: false,
         needs_threads: false,
@@ -285,15 +254,7 @@ struct Checker {
     mutex_types: BTreeSet<Type>,
     spawns: Vec<SpawnDef>,
     fn_types: BTreeSet<Type>,
-    expr_types: HashMap<(usize, usize), Type>,
-    let_types: HashMap<(usize, usize), Type>,
-    call_targets: HashMap<(usize, usize), CallTarget>,
-    struct_init_names: HashMap<(usize, usize), String>,
-    enum_variant_types: HashMap<(usize, usize), String>,
-    closure_ids: HashMap<(usize, usize), String>,
-    fn_value_refs: HashMap<(usize, usize), String>,
-    dyn_coercions: HashMap<(usize, usize), (String, String)>,
-    spawn_ids: HashMap<(usize, usize), String>,
+    info: FnTypeInfo,
     dyn_traits: BTreeMap<String, Vec<DynTraitMethod>>,
     dyn_vtable_impls: BTreeMap<(String, String), Type>,
     scopes: Vec<HashMap<String, VarInfo>>,
@@ -304,7 +265,7 @@ struct Checker {
     current_return: Type,
     current_self_ty: Option<Type>,
     current_type_subst: BTreeMap<String, Type>,
-    loop_depth: usize,
+    loops: Vec<LoopStates>,
     unsafe_depth: usize,
     needs_math: bool,
     needs_threads: bool,

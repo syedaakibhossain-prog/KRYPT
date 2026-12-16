@@ -171,8 +171,9 @@ impl Checker {
                         Type::Enum(ename)
                     } else if let Some(edef) = self.generic_enums.get(&ename).cloned() {
                         if let Some(Type::Enum(concrete_ename)) = expected {
-                            self.enum_variant_types
-                                .insert((expr.span.start, expr.span.end), concrete_ename.clone());
+                            self.info
+                                .enum_variant_types
+                                .insert(expr.span.id, concrete_ename.clone());
                             Type::Enum(concrete_ename.clone())
                         } else {
                             return Err(Diagnostic::error(
@@ -206,8 +207,7 @@ impl Checker {
                         };
                         self.register_generic_type(&fty);
                         self.fn_wrappers.insert(name.clone(), fty.clone());
-                        self.fn_value_refs
-                            .insert((expr.span.start, expr.span.end), name.clone());
+                        self.info.fn_value_refs.insert(expr.span.id, name.clone());
                         fty
                     } else {
                         self.consume_var(name, expr.span)?
@@ -610,8 +610,9 @@ impl Checker {
                     name.clone()
                 };
 
-                self.struct_init_names
-                    .insert((expr.span.start, expr.span.end), sname.clone());
+                self.info
+                    .struct_init_names
+                    .insert(expr.span.id, sname.clone());
 
                 let sinfo = self.structs.get(&sname).cloned().ok_or_else(|| {
                     Diagnostic::error(format!("unknown struct '{}'", sname), expr.span)
@@ -751,8 +752,9 @@ impl Checker {
                 let ty = Type::Enum(ename.clone());
                 self.register_generic_type(&ty);
                 self.record_expr_type(expr_span, ty.clone());
-                self.enum_variant_types
-                    .insert((expr_span.start, expr_span.end), ename.clone());
+                self.info
+                    .enum_variant_types
+                    .insert(expr_span.id, ename.clone());
                 return Ok(ty);
             }
         }
@@ -789,8 +791,9 @@ impl Checker {
                 }
                 let ety = self.instantiate_generic_enum(&def, &concrete, expr_span)?;
                 if let Type::Enum(mangled) = &ety {
-                    self.enum_variant_types
-                        .insert((expr_span.start, expr_span.end), mangled.clone());
+                    self.info
+                        .enum_variant_types
+                        .insert(expr_span.id, mangled.clone());
                 }
                 self.record_expr_type(expr_span, ety.clone());
                 return Ok(ety);

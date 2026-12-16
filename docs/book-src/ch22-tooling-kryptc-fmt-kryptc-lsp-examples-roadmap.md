@@ -83,6 +83,8 @@ def main() -> i64:
 - [`examples/ml_training.kr`](examples/ml_training.kr) — Built-in `Tensor`, reverse-mode autograd `Tape`, Adam/SGD training, and `.accuracy()`
 - [`examples/modules_demo/`](examples/modules_demo/) — Multi-file `import` + `krypt.toml` project
 
-### Planned Roadmap (Beyond v0.4.0)
+### Compiler roadmap
 
-- **v0.5**: Direct native backend option (Cranelift / LLVM) alongside C99 output and macro system.
+- **v0.4.1** tightened loop ownership checks, reference returns and ML input validation.
+- **v0.5.0** introduces file and node IDs, typed statements and control-flow graphs for return checking. The compiler still emits C99.
+- **v0.6.0** will focus on ownership across control-flow edges, reference origins and explicit cleanup.

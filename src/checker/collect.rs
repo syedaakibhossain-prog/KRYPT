@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::span::{Diagnostic, Span};
+use crate::span::Diagnostic;
 use crate::types::{EnumInfo, FnSig, StructInfo, Type, VariantInfo};
 
 use super::*;
@@ -376,10 +376,18 @@ impl Checker {
         }
 
         if let Some(main_sig) = self.fns.get("main") {
+            let main_span = module
+                .items
+                .iter()
+                .find_map(|item| match item {
+                    Item::Fn(f) if f.name == "main" && f.module_ns.is_none() => Some(f.span),
+                    _ => None,
+                })
+                .unwrap_or_default();
             if !main_sig.params.is_empty() {
                 return Err(Diagnostic::error(
-                    "'main' function cannot take parameters in v0.3",
-                    Span::default(),
+                    "'main' function cannot take parameters",
+                    main_span,
                 ));
             }
             let valid_main_ret = matches!(main_sig.return_type, Type::Unit | Type::I64 | Type::I32)
@@ -395,7 +403,7 @@ impl Checker {
                         "'main' must return '()', 'i32', 'i64', or Result[()/i32/i64, str/String], found '{}'",
                         main_sig.return_type
                     ),
-                    Span::default(),
+                    main_span,
                 ));
             }
         }
@@ -567,7 +575,7 @@ impl Checker {
         let saved_self = std::mem::replace(&mut self.current_self_ty, self_ty.clone());
         let saved_ret = self.current_return.clone();
         let saved_scopes = std::mem::take(&mut self.scopes);
-        let saved_loop = self.loop_depth;
+        let saved_loop = std::mem::take(&mut self.loops);
         let saved_unsafe = self.unsafe_depth;
 
         let mut params = Vec::new();
@@ -598,14 +606,13 @@ impl Checker {
             self.current_self_ty = saved_self;
             self.current_return = saved_ret;
             self.scopes = saved_scopes;
-            self.loop_depth = saved_loop;
+            self.loops = saved_loop;
             self.unsafe_depth = saved_unsafe;
             return Ok(sig);
         }
         self.mono_fn_set.insert(c_name.clone());
 
         self.current_return = ret.clone();
-        self.loop_depth = 0;
         self.unsafe_depth = if f.is_unsafe { 1 } else { 0 };
         self.push_scope();
 
@@ -651,40 +658,21 @@ impl Checker {
             );
         }
 
-        let saved_expr_types = std::mem::take(&mut self.expr_types);
-        let saved_let_types = std::mem::take(&mut self.let_types);
-        let saved_call_targets = std::mem::take(&mut self.call_targets);
-        let saved_struct_inits = std::mem::take(&mut self.struct_init_names);
-        let saved_enum_variants = std::mem::take(&mut self.enum_variant_types);
-        let saved_closure_ids = std::mem::take(&mut self.closure_ids);
-        let saved_fn_value_refs = std::mem::take(&mut self.fn_value_refs);
-        let saved_dyn_coercions = std::mem::take(&mut self.dyn_coercions);
-        let saved_spawn_ids = std::mem::take(&mut self.spawn_ids);
+        let saved_info = std::mem::take(&mut self.info);
 
-        let returns_on_all_paths = self.check_block(&f.body)?;
+        self.check_block(&f.body)?;
         self.pop_scope();
 
-        let fn_info = FnTypeInfo {
-            expr_types: std::mem::replace(&mut self.expr_types, saved_expr_types),
-            let_types: std::mem::replace(&mut self.let_types, saved_let_types),
-            call_targets: std::mem::replace(&mut self.call_targets, saved_call_targets),
-            struct_init_names: std::mem::replace(&mut self.struct_init_names, saved_struct_inits),
-            enum_variant_types: std::mem::replace(
-                &mut self.enum_variant_types,
-                saved_enum_variants,
-            ),
-            closure_ids: std::mem::replace(&mut self.closure_ids, saved_closure_ids),
-            fn_value_refs: std::mem::replace(&mut self.fn_value_refs, saved_fn_value_refs),
-            dyn_coercions: std::mem::replace(&mut self.dyn_coercions, saved_dyn_coercions),
-            spawn_ids: std::mem::replace(&mut self.spawn_ids, saved_spawn_ids),
-        };
+        let fn_info = std::mem::replace(&mut self.info, saved_info);
 
-        if ret != Type::Unit && !returns_on_all_paths {
+        let body = fn_info.lower(f.body.clone());
+        let cfg = crate::cfg::ControlFlowGraph::build(&body);
+        if ret != Type::Unit && cfg.can_fall_through() {
             self.current_type_subst = saved_subst;
             self.current_self_ty = saved_self;
             self.current_return = saved_ret;
             self.scopes = saved_scopes;
-            self.loop_depth = saved_loop;
+            self.loops = saved_loop;
             self.unsafe_depth = saved_unsafe;
             return Err(Diagnostic::error(
                 format!(
@@ -700,7 +688,8 @@ impl Checker {
             sig: sig.clone(),
             receiver: f.receiver,
             self_ty,
-            body: f.body.clone(),
+            body,
+            cfg,
             type_subst: subst,
             info: fn_info,
         });
@@ -709,7 +698,7 @@ impl Checker {
         self.current_self_ty = saved_self;
         self.current_return = saved_ret;
         self.scopes = saved_scopes;
-        self.loop_depth = saved_loop;
+        self.loops = saved_loop;
         self.unsafe_depth = saved_unsafe;
         Ok(sig)
     }
