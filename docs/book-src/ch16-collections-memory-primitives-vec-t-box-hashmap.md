@@ -21,6 +21,60 @@ def main():
     let borrowed = nums.at(1)    # Returns &T (works even when T is non-Copy like String!)
 ```
 
+### Sorting a vector in place
+
+Bubble sort is a small example of why a function might need `&mut Vec[i64]`. The caller owns the vector. During the call, the sorter has exclusive access to swap neighboring values. After the call, the caller reads the same vector in sorted order.
+
+Run [bubble_sort.kr](https://github.com/syedaakibhossain-prog/KRYPT/blob/main/examples/guide/bubble_sort.kr) with `kryptc run examples/guide/bubble_sort.kr` from the repository root.
+
+```krypt
+def bubble_sort(values: &mut Vec[i64]):
+    let mut end = values.len()
+    while end > 1:
+        let mut changed = false
+        for i in 1..end:
+            let left = values[i - 1]
+            let right = values[i]
+            if left > right:
+                values[i - 1] = right
+                values[i] = left
+                changed = true
+        if not changed:
+            break
+        end -= 1
+
+@test
+def test_sort():
+    let mut empty: Vec[i64] = Vec.new()
+    bubble_sort(&mut empty)
+    assert(empty.len() == 0, "empty input")
+    let mut data = [3, -1, 3, 0]
+    bubble_sort(&mut data)
+    assert(data[0] == -1 and data[1] == 0, "smallest first")
+    assert(data[2] == 3 and data[3] == 3, "keep duplicates")
+
+def main():
+    let mut data = [4, 1, 3, 2]
+    bubble_sort(&mut data)
+    println("{} {} {} {}", data[0], data[1], data[2], data[3])
+```
+
+Expected output
+
+```text
+1 2 3 4
+```
+
+The upper bound of `1..end` is excluded. Starting at one makes `i - 1` a valid left index. Reading both integers into locals before writing either slot preserves the original pair.
+
+| Pass | Values after the pass | What changed |
+|---|---|---|
+| 1 | `1 3 2 4` | The largest value reached the last slot. |
+| 2 | `1 2 3 4` | The next largest reached the slot before it. |
+| 3 | `1 2 3 4` | No swaps were needed, so the loop stopped. |
+
+Each pass shortens the unsorted prefix by one. The algorithm needs constant extra storage. The worst case takes quadratic time, while an already sorted vector needs only one scan. The `end > 1` guard skips both empty and single-element inputs. Run `kryptc test examples/guide/bubble_sort.kr` to check empty input, negative values and duplicates.
+
 ### Choosing an element access method
 
 | Expression | Result | Element requirement | Out of bounds |

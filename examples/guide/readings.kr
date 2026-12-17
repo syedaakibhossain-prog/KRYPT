@@ -1,0 +1,17 @@
+def main():
+    let readings = [12, -1, 18, 0, 99]
+    let mut total = 0
+    let mut count = 0
+
+    for value in readings:
+        if value == 0:
+            break
+        if value < 0:
+            continue
+        total += value
+        count += 1
+
+    if count == 0:
+        println("No readings")
+    else:
+        println("count = {}, mean = {}", count, (total as f64) / (count as f64))

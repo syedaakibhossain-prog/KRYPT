@@ -1,0 +1,21 @@
+enum Delivery:
+    Queued
+    Sent(i64)
+    Failed(str)
+
+def describe(state: &Delivery):
+    match state:
+        case Queued:
+            println("Waiting to send")
+        case Sent(id):
+            println("Sent message {}", id)
+        case Failed(reason):
+            println("Retry because {}", reason)
+
+def main():
+    let mut state = Delivery.Queued
+    describe(&state)
+    state = Delivery.Failed("offline")
+    describe(&state)
+    state = Delivery.Sent(42)
+    describe(&state)

@@ -40,3 +40,45 @@ match msg:
     case Err(e):
         println("Failed: {}", e)
 ```
+
+### Following a message through a retry
+
+A queued message has no server ID yet. A successful send has an ID, and a failed send has a reason. An enum lets each state carry exactly the information the display function needs.
+
+Run [delivery.kr](https://github.com/syedaakibhossain-prog/KRYPT/blob/main/examples/guide/delivery.kr) with `kryptc run examples/guide/delivery.kr` from the repository root.
+
+```krypt
+enum Delivery:
+    Queued
+    Sent(i64)
+    Failed(str)
+
+def describe(state: &Delivery):
+    match state:
+        case Queued:
+            println("Waiting to send")
+        case Sent(id):
+            println("Sent message {}", id)
+        case Failed(reason):
+            println("Retry because {}", reason)
+
+def main():
+    let mut state = Delivery.Queued
+    describe(&state)
+    state = Delivery.Failed("offline")
+    describe(&state)
+    state = Delivery.Sent(42)
+    describe(&state)
+```
+
+Expected output
+
+```text
+Waiting to send
+Retry because offline
+Sent message 42
+```
+
+`case Sent(id)` introduces an integer for that arm. `case Failed(reason)` introduces a string view. Neither binding is available in the other arm. This keeps the display code from reading a server ID while a message is still queued.
+
+`describe` accepts a shared reference. The caller keeps ownership and can replace the state after each call because the temporary borrow ends when the call returns. The three assignments simulate a retry without a network connection.

@@ -2,6 +2,28 @@
 
 The compiler reads the entry file, follows its imports and checks each concrete function. Use `kryptc check` for fast feedback, `kryptc emit-c` to inspect the generated code, and `kryptc run` to execute a program.
 
+### Explore the compiler architecture
+
+[![Architecture diagram of syedaakibhossain-prog/krypt](https://gitdiagram.com/syedaakibhossain-prog/krypt/diagram.png)](https://gitdiagram.com/syedaakibhossain-prog/krypt?utm_source=readme&utm_medium=picture)
+
+The diagram links to a repository map. To follow one program through the compiler, use [tickets.kr](https://github.com/syedaakibhossain-prog/KRYPT/blob/main/examples/guide/tickets.kr) from the repository root.
+
+```sh
+kryptc check examples/guide/tickets.kr
+kryptc emit-c examples/guide/tickets.kr -o tickets.c
+kryptc run examples/guide/tickets.kr
+kryptc test examples/guide/tickets.kr
+```
+
+| Command | Where to look in the source | What to observe |
+|---|---|---|
+| `check` | [`check_file`](https://github.com/syedaakibhossain-prog/KRYPT/blob/main/src/lib.rs) and the [loader](https://github.com/syedaakibhossain-prog/KRYPT/blob/main/src/loader.rs) | The compiler resolves imports, parses the files and checks the program. It can catch a type error before GCC runs. |
+| `emit-c` | [C backend](https://github.com/syedaakibhossain-prog/KRYPT/tree/main/src/codegen) | Open the generated `tickets.c` and search for `Seats left`. This connects the Krypt print call to the emitted program. |
+| `run` | [CLI driver](https://github.com/syedaakibhossain-prog/KRYPT/blob/main/src/main.rs) | The driver builds a temporary executable with GCC and runs the application entry point. |
+| `test` | [Compiler entry points](https://github.com/syedaakibhossain-prog/KRYPT/blob/main/src/lib.rs) | The compiler selects the test runner, which executes the functions marked `@test`. |
+
+If `check` passes but the native build fails, try `emit-c` and keep the first GCC diagnostic. An error about a missing external symbol calls for inspecting the linked libraries. A failed assertion after the program starts means execution reached a test or a runtime check.
+
 ### Compilation pipeline
 
 | Stage | What the compiler does | Implementation |

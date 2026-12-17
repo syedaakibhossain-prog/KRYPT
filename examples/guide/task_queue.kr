@@ -1,0 +1,27 @@
+struct Task:
+    title: String
+    priority: i64
+
+def next_task(tasks: &[Task]) -> Option[i64]:
+    if tasks.len() == 0:
+        return None
+    let mut best = 0
+    for i in 1..tasks.len():
+        let candidate = tasks.at(i)
+        let current = tasks.at(best)
+        if candidate.priority > current.priority:
+            best = i
+    return Some(best)
+
+def main():
+    let mut tasks: Vec[Task] = Vec.new()
+    tasks.push(Task(title: String.from("Write docs"), priority: 2))
+    tasks.push(Task(title: String.from("Fix build"), priority: 5))
+    match next_task(&tasks):
+        case Some(index):
+            let task = tasks.at(index)
+            println("Next = {}", task.title.as_str())
+        case None:
+            println("Queue empty")
+    tasks.push(Task(title: String.from("Run tests"), priority: 5))
+    println("Queued = {}", tasks.len())

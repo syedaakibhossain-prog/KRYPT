@@ -1,0 +1,29 @@
+def positive(n: i64) -> Result[i64, str]:
+    if n <= 0:
+        return Err("page size must be positive")
+    return Ok(n)
+
+def page_count(items: i64, size: i64) -> Result[i64, str]:
+    let width = positive(size)?
+    if items < 0:
+        return Err("item count cannot be negative")
+    let full = items / width
+    if items % width == 0:
+        return Ok(full)
+    return Ok(full + 1)
+
+@test
+def test_pages():
+    assert(page_count(0, 10).unwrap_or(-1) == 0, "empty")
+    assert(page_count(20, 10).unwrap_or(-1) == 2, "exact")
+    assert(page_count(21, 10).unwrap_or(-1) == 3, "partial")
+    assert(page_count(21, 0).is_err(), "zero width")
+    assert(page_count(-1, 10).is_err(), "negative count")
+
+def main():
+    for size in [10, 0]:
+        match page_count(21, size):
+            case Ok(n):
+                println("{} pages", n)
+            case Err(msg):
+                println("{}", msg)

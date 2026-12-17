@@ -1,0 +1,21 @@
+def produce(ch: &Channel[i64], value: i64):
+    ch.send(value)
+    ch.send(value + 1)
+
+def main():
+    let ch: Channel[i64] = Channel.new()
+    parallel:
+        let first = spawn produce(&ch, 10)
+        let second = spawn produce(&ch, 20)
+
+    ch.close()
+    let mut total = 0
+    let mut count = 0
+    while true:
+        match ch.recv():
+            case Some(n):
+                total += n
+                count += 1
+            case None:
+                break
+    println("received = {}, total = {}", count, total)

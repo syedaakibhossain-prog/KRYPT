@@ -1,0 +1,13 @@
+def remaining(capacity: i64, booked: i64) -> i64:
+    if booked >= capacity:
+        return 0
+    return capacity - booked
+
+@test
+def test_remaining():
+    assert(remaining(12, 7) == 5, "five seats left")
+    assert(remaining(12, 12) == 0, "sold out")
+    assert(remaining(12, 15) == 0, "overbooked")
+
+def main():
+    println("Seats left = {}", remaining(12, 7))

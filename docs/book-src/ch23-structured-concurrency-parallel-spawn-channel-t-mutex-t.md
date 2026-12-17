@@ -73,6 +73,52 @@ def consumer(ch: &Channel[String]) -> i64:
 | `.recv()` | `(&self) -> Option[T]` | Blocks until a value arrives or channel closes (`None` when drained & closed) |
 | `.close()` | `(&self)` | Closes the channel and wakes all waiting receivers |
 
+### Collecting results from two producers
+
+Two workers each send two integers. Either worker can send first. The main thread needs a count and a sum, so it can process the messages in any order.
+
+Run [channels.kr](https://github.com/syedaakibhossain-prog/KRYPT/blob/main/examples/guide/channels.kr) with `kryptc run examples/guide/channels.kr` from the repository root.
+
+```krypt
+def produce(ch: &Channel[i64], value: i64):
+    ch.send(value)
+    ch.send(value + 1)
+
+def main():
+    let ch: Channel[i64] = Channel.new()
+    parallel:
+        let first = spawn produce(&ch, 10)
+        let second = spawn produce(&ch, 20)
+
+    ch.close()
+    let mut total = 0
+    let mut count = 0
+    while true:
+        match ch.recv():
+            case Some(n):
+                total += n
+                count += 1
+            case None:
+                break
+    println("received = {}, total = {}", count, total)
+```
+
+Expected output
+
+```text
+received = 4, total = 62
+```
+
+The first worker sends 10 and 11. The second sends 20 and 21. The total stays at 62 even if their sends interleave.
+
+The order of the three steps matters.
+
+1. Leaving `parallel:` joins both workers. The unbounded queue can hold all four messages while the main thread waits.
+2. The main thread closes the channel after both producers finish. Closing wakes receivers and leaves queued messages available.
+3. The loop drains the queue. Only a closed, empty channel returns `None`.
+
+If you omit `close()`, the receiver can wait forever for a fifth message. If each worker closes the channel on its own, one worker may close it while the other still has work. Let the code that knows all producers have finished close it.
+
 ### Shared State with `Mutex[T]`
 
 `Mutex[T]` pairs a heap-allocated `T` with an OS mutex and provides scoped locked access:

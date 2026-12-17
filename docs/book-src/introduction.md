@@ -6,6 +6,34 @@ Krypt is a statically typed systems language with indentation-based syntax, owne
 
 **Version status.** This guide covers the v1.0.0 source tree. Run `kryptc --version` to identify your installed compiler. The [stabilization report](stabilization.md) records which builds were tested and which platform checks remain open.
 
+## Compiler architecture
+
+[![Architecture diagram of syedaakibhossain-prog/krypt](https://gitdiagram.com/syedaakibhossain-prog/krypt/diagram.png)](https://gitdiagram.com/syedaakibhossain-prog/krypt?utm_source=readme&utm_medium=picture)
+
+Open the diagram to explore the repository. To trace a program, start at [the command-line driver](https://github.com/syedaakibhossain-prog/KRYPT/blob/main/src/main.rs), follow [the compiler pipeline](https://github.com/syedaakibhossain-prog/KRYPT/blob/main/src/lib.rs) through [type and borrow checking](https://github.com/syedaakibhossain-prog/KRYPT/tree/main/src/checker), then inspect [C emission](https://github.com/syedaakibhossain-prog/KRYPT/tree/main/src/codegen) and the [native runtime](https://github.com/syedaakibhossain-prog/KRYPT/tree/main/runtime).
+
+## Learn by running examples
+
+With `kryptc` and GCC on your path, run these commands from the repository root.
+
+```sh
+kryptc run examples/guide/tickets.kr
+kryptc test examples/guide/tickets.kr
+```
+
+The first command prints `Seats left = 5`. The second checks the calculation for available, sold-out and overbooked events. To run from source, replace `kryptc` with `cargo run --locked --`.
+
+| Guide chapter | Example | What to try |
+|---|---|---|
+| 3 | [Seat availability](https://github.com/syedaakibhossain-prog/KRYPT/blob/main/examples/guide/tickets.kr) | Run an application and its tests from one file. |
+| 8 | [Sensor readings](https://github.com/syedaakibhossain-prog/KRYPT/blob/main/examples/guide/readings.kr) | Skip invalid readings and stop at a marker. |
+| 10 | [Message delivery](https://github.com/syedaakibhossain-prog/KRYPT/blob/main/examples/guide/delivery.kr) | Match states that carry different data. |
+| 11 | [Pagination](https://github.com/syedaakibhossain-prog/KRYPT/blob/main/examples/guide/pages.kr) | Handle invalid input before division. |
+| 12 | [Task queue](https://github.com/syedaakibhossain-prog/KRYPT/blob/main/examples/guide/task_queue.kr) | Find a task while keeping ownership of the queue. |
+| 16 | [Bubble sort](https://github.com/syedaakibhossain-prog/KRYPT/blob/main/examples/guide/bubble_sort.kr) | Sort a vector through an exclusive borrow. |
+| 23 | [Channel producers](https://github.com/syedaakibhossain-prog/KRYPT/blob/main/examples/guide/channels.kr) | Collect results from two threads. |
+| 24 | [One trainable weight](https://github.com/syedaakibhossain-prog/KRYPT/blob/main/examples/guide/one_weight.kr) | Check a gradient and an optimizer update by hand. |
+
 ## Moving from v0.9.0 to v1.0.0
 
 | Area | What changed | What to do |

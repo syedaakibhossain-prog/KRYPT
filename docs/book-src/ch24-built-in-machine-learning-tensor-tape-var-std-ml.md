@@ -21,6 +21,54 @@ Batches, activations and shape operations preserve storage precision. Mixing pre
 
 Run `cargo run --locked -- run examples/ml_float32.kr` to train a classifier with Float32 weights and Adam moments.
 
+### Check one gradient by hand
+
+Before training a classifier, try a model with a single weight and no bias. The model multiplies its input by the weight. With input 2, target 6 and initial weight 1, every tensor is a one-row, one-column matrix. You can predict each value before running the program.
+
+Run [one_weight.kr](https://github.com/syedaakibhossain-prog/KRYPT/blob/main/examples/guide/one_weight.kr) with `kryptc run examples/guide/one_weight.kr` from the repository root.
+
+```krypt
+def main() -> Result[(), str]:
+    let x = Tensor.from_vec(1, 1, [2.0])?
+    let y = Tensor.from_vec(1, 1, [6.0])?
+    let mut weight = Tensor.ones(1, 1)
+    let mut tape = Tape.new()
+    let input = tape.input(&x)
+    let target = tape.input(&y)
+    let w = tape.param(&weight)
+    let prediction = tape.matmul(input, w)
+    let loss = tape.mse_loss(prediction, target)
+    tape.backward(loss)
+
+    println("loss = {}", tape.value(loss).at(0, 0))
+    println("gradient = {}", tape.grad(w).at(0, 0))
+    tape.sgd_step(&mut weight, w, 0.125)
+    let updated = x.matmul(&weight)
+    println("weight = {}, prediction = {}", weight.at(0, 0), updated.at(0, 0))
+    return Ok(())
+```
+
+Expected output
+
+```text
+loss = 16
+gradient = -16
+weight = 3, prediction = 6
+```
+
+| Step | Calculation | Value |
+|---|---|---:|
+| Forward pass | `2 * 1` | 2 |
+| Prediction error | `2 - 6` | -4 |
+| Mean squared error for one value | `(-4) * (-4)` | 16 |
+| Gradient with respect to the weight | `2 * (-4) * 2` | -16 |
+| Gradient descent update | `1 - 0.125 * (-16)` | 3 |
+| New prediction | `2 * 3` | 6 |
+
+The first factor of two in the gradient comes from differentiating the square. The last factor is the input. The negative sign tells gradient descent to increase the weight.
+
+`w` is a handle into the tape. `weight` is the tensor the optimizer updates. The final `matmul` recomputes the prediction with the updated tensor. The learning rate was chosen to reach the answer in one step for this specific problem. Try `0.0625` instead. The new weight should be 2 and the prediction should be 4.
+
 ### One classification step
 
 The following program uses two rows of class scores. The first example belongs to class zero and the second to class one. Both are classified correctly. The loss is about `0.126928` because the logits still assign some probability to the other class.

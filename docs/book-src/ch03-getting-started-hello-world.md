@@ -56,3 +56,43 @@ def main() -> i64:
     println("Everything succeeded!")
     return 0
 ```
+
+### From a first program to a tested function
+
+A booking screen needs to show how many seats are left. Assume both inputs are nonnegative. A sold-out or overbooked event should show zero seats. Put that rule in a function so the application and the tests exercise the same calculation.
+
+Run [tickets.kr](https://github.com/syedaakibhossain-prog/KRYPT/blob/main/examples/guide/tickets.kr) with `kryptc run examples/guide/tickets.kr` from the repository root.
+
+```krypt
+def remaining(capacity: i64, booked: i64) -> i64:
+    if booked >= capacity:
+        return 0
+    return capacity - booked
+
+@test
+def test_remaining():
+    assert(remaining(12, 7) == 5, "five seats left")
+    assert(remaining(12, 12) == 0, "sold out")
+    assert(remaining(12, 15) == 0, "overbooked")
+
+def main():
+    println("Seats left = {}", remaining(12, 7))
+```
+
+Expected output
+
+```text
+Seats left = 5
+```
+
+The two numbers in `remaining(12, 7)` become the parameters `capacity` and `booked`. The arrow in `-> i64` tells the compiler what each return path must produce. When the event is full, the early return skips the subtraction. Otherwise, the result is `12 - 7`.
+
+Run the same file in three modes from the repository root.
+
+```sh
+kryptc check examples/guide/tickets.kr
+kryptc run examples/guide/tickets.kr
+kryptc test examples/guide/tickets.kr
+```
+
+`check` verifies the program without executing it. `run` starts at `main`. `test` runs the function marked `@test`. Change the final return to `return capacity - booked + 1` in a copy. The program still type-checks, but the first assertion catches the extra seat.

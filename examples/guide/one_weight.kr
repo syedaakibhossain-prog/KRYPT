@@ -1,0 +1,18 @@
+def main() -> Result[(), str]:
+    let x = Tensor.from_vec(1, 1, [2.0])?
+    let y = Tensor.from_vec(1, 1, [6.0])?
+    let mut weight = Tensor.ones(1, 1)
+    let mut tape = Tape.new()
+    let input = tape.input(&x)
+    let target = tape.input(&y)
+    let w = tape.param(&weight)
+    let prediction = tape.matmul(input, w)
+    let loss = tape.mse_loss(prediction, target)
+    tape.backward(loss)
+
+    println("loss = {}", tape.value(loss).at(0, 0))
+    println("gradient = {}", tape.grad(w).at(0, 0))
+    tape.sgd_step(&mut weight, w, 0.125)
+    let updated = x.matmul(&weight)
+    println("weight = {}, prediction = {}", weight.at(0, 0), updated.at(0, 0))
+    return Ok(())

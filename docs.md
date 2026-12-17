@@ -37,6 +37,28 @@ Start with chapters 2 and 3 for installation and a first program. If you are upg
 
 The compiler reads the entry file, follows its imports and checks each concrete function. Use `kryptc check` for fast feedback, `kryptc emit-c` to inspect the generated code, and `kryptc run` to execute a program.
 
+### Explore the compiler architecture
+
+[![Architecture diagram of syedaakibhossain-prog/krypt](https://gitdiagram.com/syedaakibhossain-prog/krypt/diagram.png)](https://gitdiagram.com/syedaakibhossain-prog/krypt?utm_source=readme&utm_medium=picture)
+
+The diagram links to a repository map. To follow one program through the compiler, use [tickets.kr](examples/guide/tickets.kr) from the repository root.
+
+```sh
+kryptc check examples/guide/tickets.kr
+kryptc emit-c examples/guide/tickets.kr -o tickets.c
+kryptc run examples/guide/tickets.kr
+kryptc test examples/guide/tickets.kr
+```
+
+| Command | Where to look in the source | What to observe |
+|---|---|---|
+| `check` | [`check_file`](src/lib.rs) and the [loader](src/loader.rs) | The compiler resolves imports, parses the files and checks the program. It can catch a type error before GCC runs. |
+| `emit-c` | [C backend](src/codegen/) | Open the generated `tickets.c` and search for `Seats left`. This connects the Krypt print call to the emitted program. |
+| `run` | [CLI driver](src/main.rs) | The driver builds a temporary executable with GCC and runs the application entry point. |
+| `test` | [Compiler entry points](src/lib.rs) | The compiler selects the test runner, which executes the functions marked `@test`. |
+
+If `check` passes but the native build fails, try `emit-c` and keep the first GCC diagnostic. An error about a missing external symbol calls for inspecting the linked libraries. A failed assertion after the program starts means execution reached a test or a runtime check.
+
 ### Compilation pipeline
 
 | Stage | What the compiler does | Implementation |
@@ -238,6 +260,46 @@ def main() -> i64:
     println("Everything succeeded!")
     return 0
 ```
+
+### From a first program to a tested function
+
+A booking screen needs to show how many seats are left. Assume both inputs are nonnegative. A sold-out or overbooked event should show zero seats. Put that rule in a function so the application and the tests exercise the same calculation.
+
+Run [tickets.kr](examples/guide/tickets.kr) with `kryptc run examples/guide/tickets.kr` from the repository root.
+
+```krypt
+def remaining(capacity: i64, booked: i64) -> i64:
+    if booked >= capacity:
+        return 0
+    return capacity - booked
+
+@test
+def test_remaining():
+    assert(remaining(12, 7) == 5, "five seats left")
+    assert(remaining(12, 12) == 0, "sold out")
+    assert(remaining(12, 15) == 0, "overbooked")
+
+def main():
+    println("Seats left = {}", remaining(12, 7))
+```
+
+Expected output
+
+```text
+Seats left = 5
+```
+
+The two numbers in `remaining(12, 7)` become the parameters `capacity` and `booked`. The arrow in `-> i64` tells the compiler what each return path must produce. When the event is full, the early return skips the subtraction. Otherwise, the result is `12 - 7`.
+
+Run the same file in three modes from the repository root.
+
+```sh
+kryptc check examples/guide/tickets.kr
+kryptc run examples/guide/tickets.kr
+kryptc test examples/guide/tickets.kr
+```
+
+`check` verifies the program without executing it. `run` starts at `main`. `test` runs the function marked `@test`. Change the final return to `return capacity - booked + 1` in a copy. The program still type-checks, but the first assertion catches the extra seat.
 
 ---
 
@@ -495,6 +557,48 @@ for p in primes:
 
 Both `while` and `for` loops support `break` (exit loop immediately) and `continue` (skip to next iteration). Krypt automatically cleans up any loop-local owned values before jumping.
 
+### Skipping bad readings and stopping at a marker
+
+Suppose a device sends positive measurements, a negative number for a failed reading and zero to end the sample. The value after zero belongs to the next sample. Here is how to process only the first sample.
+
+Run [readings.kr](examples/guide/readings.kr) with `kryptc run examples/guide/readings.kr` from the repository root.
+
+```krypt
+def main():
+    let readings = [12, -1, 18, 0, 99]
+    let mut total = 0
+    let mut count = 0
+
+    for value in readings:
+        if value == 0:
+            break
+        if value < 0:
+            continue
+        total += value
+        count += 1
+
+    if count == 0:
+        println("No readings")
+    else:
+        println("count = {}, mean = {}", count, (total as f64) / (count as f64))
+```
+
+Expected output
+
+```text
+count = 2, mean = 15
+```
+
+| Value | Action | Running total | Accepted readings |
+|---|---|---:|---:|
+| 12 | Add the first reading | 12 | 1 |
+| -1 | Skip the rest of this iteration | 12 | 1 |
+| 18 | Add the next reading | 30 | 2 |
+| 0 | Exit the loop | 30 | 2 |
+| 99 | Never visited | 30 | 2 |
+
+The guard keeps the denominator nonzero. Converting the operands to `f64` before division preserves a fractional mean. Try `[12, 19, 0]` for a mean of `15.5`, then `[-1, 0]` for the empty case.
+
 ---
 
 ## 9. Structs & Enums
@@ -583,6 +687,48 @@ match msg:
         println("Failed: {}", e)
 ```
 
+### Following a message through a retry
+
+A queued message has no server ID yet. A successful send has an ID, and a failed send has a reason. An enum lets each state carry exactly the information the display function needs.
+
+Run [delivery.kr](examples/guide/delivery.kr) with `kryptc run examples/guide/delivery.kr` from the repository root.
+
+```krypt
+enum Delivery:
+    Queued
+    Sent(i64)
+    Failed(str)
+
+def describe(state: &Delivery):
+    match state:
+        case Queued:
+            println("Waiting to send")
+        case Sent(id):
+            println("Sent message {}", id)
+        case Failed(reason):
+            println("Retry because {}", reason)
+
+def main():
+    let mut state = Delivery.Queued
+    describe(&state)
+    state = Delivery.Failed("offline")
+    describe(&state)
+    state = Delivery.Sent(42)
+    describe(&state)
+```
+
+Expected output
+
+```text
+Waiting to send
+Retry because offline
+Sent message 42
+```
+
+`case Sent(id)` introduces an integer for that arm. `case Failed(reason)` introduces a string view. Neither binding is available in the other arm. This keeps the display code from reading a server ID while a message is still queued.
+
+`describe` accepts a shared reference. The caller keeps ownership and can replace the state after each call because the temporary borrow ends when the call returns. The three assignments simulate a retry without a network connection.
+
 ---
 
 ## 11. Error Handling & Nullability (`Option` & `Result`)
@@ -638,6 +784,55 @@ For quick branching or Copy fallbacks without a full `match`:
 - On `Option[T]`: `.is_some() -> bool`, `.is_none() -> bool`, `.unwrap_or(default: T) -> T` (for `Copy` inner types)
 - On `Result[T, E]`: `.is_ok() -> bool`, `.is_err() -> bool`, `.unwrap_or(default: T) -> T` (for `Copy` `Ok` types)
 - String equality (`==` / `!=`) works directly across `str`, `String`, `&String`, and `&str`, and unit-only enums also compare directly with `==` / `!=`.
+
+### Propagating a failure and handling it at the call site
+
+A list with 21 items and a page size of 10 needs three pages. An empty list needs zero pages. A page size of zero makes the request invalid. Returning `Result[i64, str]` keeps a valid count of zero distinct from an error.
+
+Run [pages.kr](examples/guide/pages.kr) with `kryptc run examples/guide/pages.kr` from the repository root.
+
+```krypt
+def positive(n: i64) -> Result[i64, str]:
+    if n <= 0:
+        return Err("page size must be positive")
+    return Ok(n)
+
+def page_count(items: i64, size: i64) -> Result[i64, str]:
+    let width = positive(size)?
+    if items < 0:
+        return Err("item count cannot be negative")
+    let full = items / width
+    if items % width == 0:
+        return Ok(full)
+    return Ok(full + 1)
+
+@test
+def test_pages():
+    assert(page_count(0, 10).unwrap_or(-1) == 0, "empty")
+    assert(page_count(20, 10).unwrap_or(-1) == 2, "exact")
+    assert(page_count(21, 10).unwrap_or(-1) == 3, "partial")
+    assert(page_count(21, 0).is_err(), "zero width")
+    assert(page_count(-1, 10).is_err(), "negative count")
+
+def main():
+    for size in [10, 0]:
+        match page_count(21, size):
+            case Ok(n):
+                println("{} pages", n)
+            case Err(msg):
+                println("{}", msg)
+```
+
+Expected output
+
+```text
+3 pages
+page size must be positive
+```
+
+For `size = 10`, the `?` extracts the value from `Ok(10)`. Integer division gives two full pages and the remainder adds one more. For `size = 0`, `positive` returns `Err`. The `?` returns that error from `page_count` before either division or remainder runs.
+
+The caller chooses how to respond. Here `main` prints the error and continues. Run `kryptc test examples/guide/pages.kr` to check empty input, exact and partial pages, and two invalid requests. The tests use `-1` as a fallback because a successful page count can never be negative.
 
 ---
 
@@ -806,6 +1001,55 @@ A slice declared with `let view: &[i64] = &xs` keeps `xs` borrowed until the bin
 ### 6. Deterministic RAII Drop
 
 When any block exits (normally, or via `return`, `break`, `continue`, or `?`), Krypt emits `drop` calls in reverse declaration order for all still-owned variables (`String`, `Vec[T]`, `Box[T]`, `HashMap[K, V]`, and structs/enums containing them). Generated C uses live flags to skip bindings whose values have moved. An immediate process exit after a runtime panic can bypass normal scope cleanup.
+
+### 7. Finding the next task without moving its title
+
+A task owns its title. To pick the highest priority task and keep the whole queue, pass a read-only slice to a search function. Returning an optional index lets the caller decide how long to borrow the selected task.
+
+Run [task_queue.kr](examples/guide/task_queue.kr) with `kryptc run examples/guide/task_queue.kr` from the repository root.
+
+```krypt
+struct Task:
+    title: String
+    priority: i64
+
+def next_task(tasks: &[Task]) -> Option[i64]:
+    if tasks.len() == 0:
+        return None
+    let mut best = 0
+    for i in 1..tasks.len():
+        let candidate = tasks.at(i)
+        let current = tasks.at(best)
+        if candidate.priority > current.priority:
+            best = i
+    return Some(best)
+
+def main():
+    let mut tasks: Vec[Task] = Vec.new()
+    tasks.push(Task(title: String.from("Write docs"), priority: 2))
+    tasks.push(Task(title: String.from("Fix build"), priority: 5))
+    match next_task(&tasks):
+        case Some(index):
+            let task = tasks.at(index)
+            println("Next = {}", task.title.as_str())
+        case None:
+            println("Queue empty")
+    tasks.push(Task(title: String.from("Run tests"), priority: 5))
+    println("Queued = {}", tasks.len())
+```
+
+Expected output
+
+```text
+Next = Fix build
+Queued = 3
+```
+
+1. The empty check returns `None` before the first access. For a nonempty queue, index zero is a valid starting choice.
+2. Each call to `.at()` borrows a task. Comparing the integer priorities leaves both owned titles in the vector. Using `>` keeps the earlier task when priorities tie.
+3. The `Some` arm borrows the winning task long enough to print its title. That borrow ends at the end of the arm. The following `push` can then grow the vector.
+
+An index is a position. Removing or reordering tasks can change which task occupies it. If the queue changes before you use the result, search again or store a persistent task ID. To test the empty case, remove the first two calls to `push` and leave the final one in place.
 
 ---
 
@@ -982,6 +1226,60 @@ def main():
     let maybe = nums.get(1)      # Safe bounds-checked lookup -> Option[i64]
     let borrowed = nums.at(1)    # Returns &T (works even when T is non-Copy like String!)
 ```
+
+### Sorting a vector in place
+
+Bubble sort is a small example of why a function might need `&mut Vec[i64]`. The caller owns the vector. During the call, the sorter has exclusive access to swap neighboring values. After the call, the caller reads the same vector in sorted order.
+
+Run [bubble_sort.kr](examples/guide/bubble_sort.kr) with `kryptc run examples/guide/bubble_sort.kr` from the repository root.
+
+```krypt
+def bubble_sort(values: &mut Vec[i64]):
+    let mut end = values.len()
+    while end > 1:
+        let mut changed = false
+        for i in 1..end:
+            let left = values[i - 1]
+            let right = values[i]
+            if left > right:
+                values[i - 1] = right
+                values[i] = left
+                changed = true
+        if not changed:
+            break
+        end -= 1
+
+@test
+def test_sort():
+    let mut empty: Vec[i64] = Vec.new()
+    bubble_sort(&mut empty)
+    assert(empty.len() == 0, "empty input")
+    let mut data = [3, -1, 3, 0]
+    bubble_sort(&mut data)
+    assert(data[0] == -1 and data[1] == 0, "smallest first")
+    assert(data[2] == 3 and data[3] == 3, "keep duplicates")
+
+def main():
+    let mut data = [4, 1, 3, 2]
+    bubble_sort(&mut data)
+    println("{} {} {} {}", data[0], data[1], data[2], data[3])
+```
+
+Expected output
+
+```text
+1 2 3 4
+```
+
+The upper bound of `1..end` is excluded. Starting at one makes `i - 1` a valid left index. Reading both integers into locals before writing either slot preserves the original pair.
+
+| Pass | Values after the pass | What changed |
+|---|---|---|
+| 1 | `1 3 2 4` | The largest value reached the last slot. |
+| 2 | `1 2 3 4` | The next largest reached the slot before it. |
+| 3 | `1 2 3 4` | No swaps were needed, so the loop stopped. |
+
+Each pass shortens the unsorted prefix by one. The algorithm needs constant extra storage. The worst case takes quadratic time, while an already sorted vector needs only one scan. The `end > 1` guard skips both empty and single-element inputs. Run `kryptc test examples/guide/bubble_sort.kr` to check empty input, negative values and duplicates.
 
 ### Choosing an element access method
 
@@ -1692,6 +1990,52 @@ def consumer(ch: &Channel[String]) -> i64:
 | `.recv()` | `(&self) -> Option[T]` | Blocks until a value arrives or channel closes (`None` when drained & closed) |
 | `.close()` | `(&self)` | Closes the channel and wakes all waiting receivers |
 
+### Collecting results from two producers
+
+Two workers each send two integers. Either worker can send first. The main thread needs a count and a sum, so it can process the messages in any order.
+
+Run [channels.kr](examples/guide/channels.kr) with `kryptc run examples/guide/channels.kr` from the repository root.
+
+```krypt
+def produce(ch: &Channel[i64], value: i64):
+    ch.send(value)
+    ch.send(value + 1)
+
+def main():
+    let ch: Channel[i64] = Channel.new()
+    parallel:
+        let first = spawn produce(&ch, 10)
+        let second = spawn produce(&ch, 20)
+
+    ch.close()
+    let mut total = 0
+    let mut count = 0
+    while true:
+        match ch.recv():
+            case Some(n):
+                total += n
+                count += 1
+            case None:
+                break
+    println("received = {}, total = {}", count, total)
+```
+
+Expected output
+
+```text
+received = 4, total = 62
+```
+
+The first worker sends 10 and 11. The second sends 20 and 21. The total stays at 62 even if their sends interleave.
+
+The order of the three steps matters.
+
+1. Leaving `parallel:` joins both workers. The unbounded queue can hold all four messages while the main thread waits.
+2. The main thread closes the channel after both producers finish. Closing wakes receivers and leaves queued messages available.
+3. The loop drains the queue. Only a closed, empty channel returns `None`.
+
+If you omit `close()`, the receiver can wait forever for a fifth message. If each worker closes the channel on its own, one worker may close it while the other still has work. Let the code that knows all producers have finished close it.
+
 ### Shared State with `Mutex[T]`
 
 `Mutex[T]` pairs a heap-allocated `T` with an OS mutex and provides scoped locked access:
@@ -1740,6 +2084,54 @@ Use `to_f32()` and `to_f64()` to convert a tensor. Each returns an independent c
 Batches, activations and shape operations preserve storage precision. Mixing precisions in tensor arithmetic, bias addition or matrix multiplication gives an `f64` result. Matrix multiplication accumulates in `f64` and rounds once per output element. Scalar reads, reductions and loss values use `f64`. Each gradient matches the storage precision of its node. Optimizers keep the existing precision of each parameter and moment buffer.
 
 Run `cargo run --locked -- run examples/ml_float32.kr` to train a classifier with Float32 weights and Adam moments.
+
+### Check one gradient by hand
+
+Before training a classifier, try a model with a single weight and no bias. The model multiplies its input by the weight. With input 2, target 6 and initial weight 1, every tensor is a one-row, one-column matrix. You can predict each value before running the program.
+
+Run [one_weight.kr](examples/guide/one_weight.kr) with `kryptc run examples/guide/one_weight.kr` from the repository root.
+
+```krypt
+def main() -> Result[(), str]:
+    let x = Tensor.from_vec(1, 1, [2.0])?
+    let y = Tensor.from_vec(1, 1, [6.0])?
+    let mut weight = Tensor.ones(1, 1)
+    let mut tape = Tape.new()
+    let input = tape.input(&x)
+    let target = tape.input(&y)
+    let w = tape.param(&weight)
+    let prediction = tape.matmul(input, w)
+    let loss = tape.mse_loss(prediction, target)
+    tape.backward(loss)
+
+    println("loss = {}", tape.value(loss).at(0, 0))
+    println("gradient = {}", tape.grad(w).at(0, 0))
+    tape.sgd_step(&mut weight, w, 0.125)
+    let updated = x.matmul(&weight)
+    println("weight = {}, prediction = {}", weight.at(0, 0), updated.at(0, 0))
+    return Ok(())
+```
+
+Expected output
+
+```text
+loss = 16
+gradient = -16
+weight = 3, prediction = 6
+```
+
+| Step | Calculation | Value |
+|---|---|---:|
+| Forward pass | `2 * 1` | 2 |
+| Prediction error | `2 - 6` | -4 |
+| Mean squared error for one value | `(-4) * (-4)` | 16 |
+| Gradient with respect to the weight | `2 * (-4) * 2` | -16 |
+| Gradient descent update | `1 - 0.125 * (-16)` | 3 |
+| New prediction | `2 * 3` | 6 |
+
+The first factor of two in the gradient comes from differentiating the square. The last factor is the input. The negative sign tells gradient descent to increase the weight.
+
+`w` is a handle into the tape. `weight` is the tensor the optimizer updates. The final `matmul` recomputes the prediction with the updated tensor. The learning rate was chosen to reach the answer in one step for this specific problem. Try `0.0625` instead. The new weight should be 2 and the prediction should be 4.
 
 ### One classification step
 

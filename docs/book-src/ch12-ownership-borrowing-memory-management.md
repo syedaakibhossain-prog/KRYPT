@@ -163,3 +163,52 @@ A slice declared with `let view: &[i64] = &xs` keeps `xs` borrowed until the bin
 ### 6. Deterministic RAII Drop
 
 When any block exits (normally, or via `return`, `break`, `continue`, or `?`), Krypt emits `drop` calls in reverse declaration order for all still-owned variables (`String`, `Vec[T]`, `Box[T]`, `HashMap[K, V]`, and structs/enums containing them). Generated C uses live flags to skip bindings whose values have moved. An immediate process exit after a runtime panic can bypass normal scope cleanup.
+
+### 7. Finding the next task without moving its title
+
+A task owns its title. To pick the highest priority task and keep the whole queue, pass a read-only slice to a search function. Returning an optional index lets the caller decide how long to borrow the selected task.
+
+Run [task_queue.kr](https://github.com/syedaakibhossain-prog/KRYPT/blob/main/examples/guide/task_queue.kr) with `kryptc run examples/guide/task_queue.kr` from the repository root.
+
+```krypt
+struct Task:
+    title: String
+    priority: i64
+
+def next_task(tasks: &[Task]) -> Option[i64]:
+    if tasks.len() == 0:
+        return None
+    let mut best = 0
+    for i in 1..tasks.len():
+        let candidate = tasks.at(i)
+        let current = tasks.at(best)
+        if candidate.priority > current.priority:
+            best = i
+    return Some(best)
+
+def main():
+    let mut tasks: Vec[Task] = Vec.new()
+    tasks.push(Task(title: String.from("Write docs"), priority: 2))
+    tasks.push(Task(title: String.from("Fix build"), priority: 5))
+    match next_task(&tasks):
+        case Some(index):
+            let task = tasks.at(index)
+            println("Next = {}", task.title.as_str())
+        case None:
+            println("Queue empty")
+    tasks.push(Task(title: String.from("Run tests"), priority: 5))
+    println("Queued = {}", tasks.len())
+```
+
+Expected output
+
+```text
+Next = Fix build
+Queued = 3
+```
+
+1. The empty check returns `None` before the first access. For a nonempty queue, index zero is a valid starting choice.
+2. Each call to `.at()` borrows a task. Comparing the integer priorities leaves both owned titles in the vector. Using `>` keeps the earlier task when priorities tie.
+3. The `Some` arm borrows the winning task long enough to print its title. That borrow ends at the end of the arm. The following `push` can then grow the vector.
+
+An index is a position. Removing or reordering tasks can change which task occupies it. If the queue changes before you use the result, search again or store a persistent task ID. To test the empty case, remove the first two calls to `push` and leave the final one in place.
