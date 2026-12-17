@@ -1,6 +1,8 @@
-# Krypt Language Specification (v0.7.0 development)
+# Krypt Language Specification (v0.9.0)
 
-This document describes the behavior of the development compiler in this checkout. It distinguishes compile-time rules from runtime checks. The roadmap describes future work and makes no compatibility commitment for those versions.
+This is the versioned reference for the v0.9 language and its toolchain. Sections 1 through 8 define the specified behavior. Examples and the roadmap are informative. A compiler bug does not change the rules. The compiler build is identified by `kryptc --version`.
+
+A conforming implementation must reject an invalid program before native execution when a rule specifies a compile-time error. A runtime failure is distinct from an `Err` returned by a fallible library operation. No portable result is specified for programs that violate unsafe pointer or foreign function contracts, depend on signed integer overflow, divide integers by zero or depend on an unspecified evaluation order.
 
 ---
 
@@ -28,6 +30,36 @@ This document describes the behavior of the development compiler in this checkou
 
 ---
 
+### 2.1 Source forms and operator order
+
+Source is UTF-8. Indentation establishes a stack of block widths. A dedent must return to a previous width. Blank and comment-only lines do not start blocks. A line starting with a member-access dot at the current or a greater indentation can continue the preceding expression. An identifier is case-sensitive. Decimal, hexadecimal (`0x`) and binary (`0b`) integer literals have a signed 64-bit parsing limit. A decimal point followed by a digit selects a floating literal. This keeps `0..10` a range. Numeric separators use underscores. Strings use double quotes and support `\n`, `\r`, `\t`, `\\`, `\"` and `\0`.
+
+The expression grammar below lists operators from lowest to highest precedence. Braces denote repetition, square brackets denote optional grammar elements and quoted tokens are literal. The binary groups associate to the left. Parentheses override precedence.
+
+```text
+expression  = ["spawn"] disjunction
+disjunction = conjunction { "or" conjunction }
+conjunction = comparison { "and" comparison }
+comparison  = sum { ("==" | "!=" | "<" | "<=" | ">" | ">=") sum }
+sum         = product { ("+" | "-") product }
+product     = cast { ("*" | "/" | "%") cast }
+cast        = unary { "as" type }
+unary       = ("-" | "not" | "*" | "&" ["mut"]) unary | postfix
+postfix     = primary { call | member | index | type_application | "?" }
+```
+
+A primary includes a name, literal, vector literal, parenthesized expression, closure or constructor. Square brackets may select a type application or an index. Generic calls require a following call or associated member as appropriate. A range in a loop excludes its upper bound for `..` and includes it for `..=`. A comparison chain is parsed as successive binary comparisons. The result of the first comparison is a Boolean. Write separate comparisons joined by `and` for a numeric interval.
+
+### 2.2 Declarations and execution
+
+Top-level items include imports, functions, structures, enumerations, traits, implementations and foreign declarations. A function has a name, optional generic parameters, a parenthesized parameter list, an optional `->` return type and a block. Ordinary function parameters require types. Omitting the return type selects unit. Local `let` introduces an immutable binding unless followed by `mut`. An explicit annotation constrains the initializer. A later declaration can shadow an earlier binding without ending outstanding loans.
+
+A native application uses the entry module's parameterless `main`. A unit result exits successfully. An `i32` or `i64` result is converted to the native process exit code. A `Result` entry point accepts one of those three success types and an error of type `str` or `String`. An error prints a message and exits unsuccessfully. An imported module's `main` does not become the entry point. Test mode runs functions marked `@test`.
+
+Statements execute in source order within a block. Boolean `and` and `or` short-circuit. Argument evaluation order is not a portable guarantee. Use separate bindings for ordered side effects. A `return` exits the current function. The `?` operator extracts a success payload or performs an early return of the compatible failure after cleanup.
+
+---
+
 ## 3. Type System
 
 ### 3.1 Primitive Types
@@ -52,13 +84,27 @@ This document describes the behavior of the development compiler in this checkou
 - **Functions & Closures**: `fn(T1, T2) -> R` first-class function values, `|x| expr` closures (with stack capture of `Copy` variables and escape checks), and higher-order `.map()`, `.filter()`, `.any()`, `.all()`, `.for_each()` on `Vec[T]` and `&[T]`.
 - **Dynamic Dispatch (`dyn Trait`)**: `&dyn Trait` and `&mut dyn Trait` fat-pointer vtable objects (`{ void* data; const VTable_Trait* vtable; }`) for object-safe `&self`/`&mut self` traits, supporting coercions from `&Concrete` / `&mut Concrete` and `Vec[&dyn Trait]`.
 - `str` is a borrowed or static string view. Both `str` and `String` support `len`, `contains`, `starts_with`, `ends_with`, `trim` and `split`. A `String` also supports `clone` and `as_str`. Appending with `push_str` requires mutable access. Lengths count bytes. The C string interface depends on NUL termination.
-- **Built-in Machine Learning Types**: `Tensor` (owned heap 2D `f64` matrix with RAII drop, `Send + Sync`), `Tape` (owned reverse-mode autograd graph arena, `!Send + !Sync`), and `Var` (`Copy` node handle, `!Send + !Sync`).
+- **Built-in Machine Learning Types**: `Tensor` (owned heap 2D `f32` or `f64` matrix with RAII drop, `Send + Sync`), `Tape` (owned reverse-mode autograd graph arena, `!Send + !Sync`), and `Var` (`Copy` node handle, `!Send + !Sync`).
 - **Concurrency Types**: `JoinHandle[T]` (scoped, non-escaping linear thread handle auto-joined at `parallel:` exit or scope drop), `Channel[T]` (thread-safe MPMC blocking queue), and `Mutex[T]` (mutual-exclusion guard with `.with(|v| ...)` / `.get()` / `.set()`).
 - **Structs & Enums**: User-defined product types (`struct`) and tagged unions (`enum`), supporting generic parameters (`struct Pair[A, B]:`) and `impl` / `trait` methods. Both move by default unless borrowed via `&` / `&mut`.
 - **Built-in ADTs**:
   - `Option[T]` (`Some(value)`, `None`), supporting `.is_some()`, `.is_none()`, `.unwrap_or(default)`
   - `Result[T, E]` (`Ok(value)`, `Err(error)`), supporting `.is_ok()`, `.is_err()`, `.unwrap_or(default)`
   - Both support `?` early-return error propagation. `Option[T]` is `Copy` if `T` is `Copy`. `Result[T, E]` is `Copy` if both `T` and `E` are `Copy`.
+
+### 3.3 User-defined types, methods and dispatch
+
+A `struct` defines a nominal type with named, typed fields. Construction must supply the declared fields with compatible values. A field projection reads a member of that type. An `enum` defines a nominal set of named variants with zero or more payload positions. Variant construction and destructuring must agree on the variant, arity and payload types. Recursive owned values need indirection such as `Box[T]` to have a finite representation.
+
+An `impl` associates functions and methods with a type. A function without a receiver is called through the type. A method with `&self` borrows the receiver for reading. A method with `&mut self` requires exclusive write access. Mutation through a shared reference is a compile-time error. Method receivers obey the same ownership rules as parameters.
+
+Generic declarations bind type parameters in square brackets. A concrete use supplies or infers one type per parameter. Repeated occurrences must resolve consistently. A trait bound requires a compatible implementation for the concrete type. Static calls specialize generic functions for concrete arguments. A call through a borrowed `dyn Trait` selects the method implementation of the underlying type through the trait's runtime method table. A shared trait reference cannot invoke a mutable receiver.
+
+### 3.4 Patterns, errors and borrowed values
+
+A `match` evaluates its subject once and tries the arms in source order. Only the first matching body runs. Variant patterns test the tag and bind payloads. Integer, Boolean and string patterns test equality. A binding pattern accepts the subject and introduces a name for that arm. The wildcard `_` accepts the subject without binding it. Matching a named value borrows it. A non-Copy payload bound from a borrowed subject cannot be moved out of that subject.
+
+`Some(value)` and `None` represent presence and absence. `Ok(value)` and `Err(error)` represent success and failure. The context must determine any type argument omitted by the constructor. A `?` on an option requires an option return type. A `?` on a result requires a compatible result error type. The success payload becomes the value of the expression.
 
 ---
 
@@ -140,24 +186,72 @@ The native v1 header exposes a C99 source interface for file operations, line in
 
 ## 7. Numerical computing
 
-- `Tensor` stores a dense, row-major matrix of `f64` values. Matrix multiplication requires matching inner dimensions. Row bias addition requires a `1 x C` bias for an `N x C` input. Invalid indexing and incompatible arithmetic shapes cause runtime errors.
+- `Tensor` owns a dense row-major matrix. Storage precision is a runtime property. The default is `f64`. The constructors `zeros_f32`, `ones_f32`, `eye_f32`, `uniform_f32`, `randn_f32` and `from_vec_f32` allocate `f32` elements. The last accepts a `Vec[f32]` or a reference to one. The precision query `is_f32()` returns a boolean. Conversions `to_f32()` and `to_f64()` always return independent tensors.
+- Unary operations, shape changes and row selection preserve precision. Binary arithmetic, matrix multiplication and bias addition produce `f32` only when both operands use `f32`. Matrix products accumulate in `f64`. Scalar reads, reductions, metrics and scalar loss nodes use `f64`. Gradients use their node's precision. In-place updates retain the destination precision.
+- Matrix multiplication requires matching inner dimensions. Row bias addition requires a `1 x C` bias for an `N x C` input. Invalid indexing and incompatible arithmetic shapes cause runtime errors.
 - A `Var` indexes one `Tape`. Use handles only on the tape that created them. Registering an input or parameter stores a copy. `value` and `grad` also return owned copies.
-- `backward` resets the tape's gradient buffers, seeds the supplied node with ones and adds contributions along the reverse paths. Use a fresh tape for each new graph.
+- `Tensor.batch_count(size)` returns the number of consecutive row batches, rounded up. An empty tensor with zero rows has no batches. `Tensor.batch(index, size)` returns an owned copy of up to `size` rows starting at row `index * size`. Both arguments are `i64`. Nonpositive sizes and indices outside the half-open range from zero to the batch count cause runtime errors.
+- `backward` clears previous gradients, seeds the supplied node with ones and adds contributions along the reverse paths. Gradient buffers are allocated on demand. Before the first pass, after `zero_grad()` and for nodes outside the active paths, `grad` returns an owned zero tensor with the node's shape. Use a fresh tape for each new graph.
 - `cross_entropy_loss` consumes raw finite logits of shape `N x C` with `N > 0` and `C >= 2`. Targets are either `N x 1` integral class indices in `[0, C)` or `N x C` probabilities in `[0, 1]` with each row summing to one within `1e-6`. The loss is averaged over rows.
 - `std.ml.accuracy` uses a threshold of `0.5` for one-column predictions and targets. For multiclass data it uses the first maximum in each row and accepts class indices or dense targets. Empty predictions and incompatible target shapes are runtime errors.
 - `std.ml.adam_step` requires matching parameter, gradient and moment shapes, a positive step and a finite nonnegative learning rate.
-- `Tensor.save` and `Tensor.load` use the `KTENSOR1` format for one matrix. Dimensions are two native-order `i64` values followed by row-major `f64` data. This format contains no network topology, optimizer configuration or training history.
+- `Tensor.save` and `Tensor.load` preserve one matrix. An eight-byte header selects `KTENSOR1` for `f64` or `KTENSOR2` for `f32`. Two native-order `i64` dimensions precede the native-order row-major elements. This format contains no network topology, optimizer configuration or training history.
+- `DenseModel.new()` constructs an empty, owned, non-Copy sequence of dense layers. `add(&weights, &bias, activation)` requires a mutable receiver and copies both tensors. Weights must have positive dimensions, bias must have one row and the same width as the weights, and the previous output width must equal the next input width. Validation errors leave the sequence unchanged.
+- `predict(&input)` returns an owned tensor. For each layer it computes matrix multiplication, row bias addition and the specified activation. A model must have at least one layer to predict or save. Invalid inputs, layer validation failures and model I/O errors use `Result[T, str]`.
+- `DenseModel.save` and `DenseModel.load` use the eight ASCII bytes `KDENSE01` followed by one or more layer records, then a zero byte and end of file. Each layer contains a one-byte activation code (1 linear, 2 relu, 3 tanh, 4 sigmoid, 5 softmax), a weight tensor record and a bias tensor record in the formats above. Readers reject unknown codes, invalid shapes, truncation and trailing data. Feature transformations, label names and optimizer state remain external.
 
 ---
 
-## 8. Roadmap
+## 8. Toolchain and compatibility
+
+### 8.1 Packages and resolution
+
+The closest ancestor `krypt.toml` determines the package for an entry file. An invalid manifest stops discovery. When the CLI receives no file, it starts at the working directory and uses the manifest entry. An explicit source file can also run outside a project.
+
+The supported manifest dialect uses one assignment per line. Sections and keys may appear only once. Strings use matching single or double quotes, are nonempty and have literal contents. A hash outside a value starts a comment. Build arrays contain quoted strings separated by commas and permit a final comma. Unknown keys and malformed values are errors with line numbers.
+
+| Section | Key | Contract |
+|---|---|---|
+| package | name | ASCII letters, digits, underscores or hyphens, no leading hyphen. Default `krypt_app`. |
+| package | version | Three decimal components. Default `0.1.0`. |
+| package | entry | Relative `.kr` path without parent traversal. Default `src/main.kr`. |
+| build | libs, cc_flags | Ordered string arrays. Only the root package supplies native flags. Both default to empty. |
+| dependencies | package identifier | Directory relative to this manifest. The imported name must be a non-keyword identifier other than `std` and match the dependency's declared package name. |
+
+The resolver walks declared local dependencies, including transitive ones. A cycle, unavailable entry, name mismatch or two directories for one name is an error. The resolver never downloads packages. A single-component import first checks direct dependencies of the importing package. Ordinary file imports try `name.kr` and `name/mod.kr` at the file's directory and then the owning entry's directory. The final segment supplies the module alias. Canonical file paths are loaded once. Bundled `std` names remain separate.
+
+`kryptc lock` writes `krypt.lock`. The first line is `# krypt.lock v1`. The root name precedes sorted package records with exact versions, entry paths, dependency edges, relative directories and any nonempty build settings. `kryptc tree` prints the same graph. With `--locked`, check, emit-c, build, run and test require a matching graph and leave the lockfile untouched. CRLF and LF are equivalent. Local file contents are outside this lock format. Pin the source revision separately for reproducible builds.
+
+### 8.2 Diagnostic and editor contracts
+
+The CLI prints the first compiler error with its code, source location when available and optional help. Human-readable wording can evolve. CLI line numbers and columns start at one. Columns count Unicode scalar values. Protocol lines and UTF-16 character positions start at zero. The language server uses full document synchronization and stdio Content-Length framing. Open, change and save publish diagnostics. Close clears them. Hover and formatting use the current buffer. Completion, symbol listing and definition lookup cover top-level declarations in that document. Member lookup and cross-file navigation are outside this version.
+
+| Code | Meaning |
+|---|---|
+| K0100 | Lexical error |
+| K0101 | Expected token or identifier |
+| K0201 | Missing local binding |
+| K0202 | Unknown concrete function |
+| K0203 | Expected and actual types differ |
+| K0301 | Use after a move on a reachable path |
+| K0401 | Invalid package discovery or resolution |
+| K0402 | Unresolved source import |
+| K0000 | Other compiler diagnostic |
+
+### 8.3 Compatibility boundaries
+
+The v0.9 regression suite preserves representative v0.8 source behavior, process results, tensor byte layouts, the native v1 interface and ownership diagnostics. The intentional manifest change is that malformed or unsupported entries now fail instead of being silently ignored. Run `cargo test --locked --test compatibility` for the focused contracts and `cargo test --locked` for the complete suite. Generated C names, private structures, exact diagnostic prose, native endianness and benchmark timing have no cross-platform stability guarantee.
+
+---
+
+## 9. Roadmap
 
 | Version | Scope |
 |---|---|
 | v0.4.1 | Stabilized loop moves, reference returns, cross-entropy and input validation. |
 | v0.5.0 | Added source tracking, typed statements and control flow for checking returns. |
 | v0.6.0 | Extended move analysis across loops and branches, tracked borrow origins and planned cleanup. |
-| v0.7.0 development | Bundled source packages, shared native signatures and the versioned C99 interface. |
-| v0.8.0 planned | Float32 tensors, lower autograd memory use, gradient checks, mini-batches, faster matrix multiplication, model serialization and inference. |
-| v0.9.0 planned | Diagnostics, editor tooling, compatibility tests, package management, benchmarks and the language specification. |
+| v0.7.0 | Bundled source packages, shared native signatures and the versioned C99 interface. |
+| v0.8.0 | Float32 tensors, row mini-batches, on-demand gradients, numerical gradient testing, paired-row matrix multiplication, dense model serialization and inference. |
+| v0.9.0 | Coded diagnostics, editor navigation, compatibility tests, offline packages and lockfiles, reproducible matrix benchmarks and the v0.9 specification. |
 | v1.0.0 goal | Defined language semantics, compatibility commitments and documented memory safety boundaries. |

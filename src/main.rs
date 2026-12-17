@@ -12,6 +12,12 @@ fn print_usage() {
     eprintln!();
     eprintln!("Usage:");
     eprintln!("  kryptc init [name]                  Create a new Krypt project with krypt.toml");
+    eprintln!(
+        "  kryptc lock                         Write the local dependency graph to krypt.lock"
+    );
+    eprintln!(
+        "  kryptc tree                         Show resolved packages and their dependencies"
+    );
     eprintln!("  kryptc check [file.kr]              Type-check and borrow-check (defaults to krypt.toml)");
     eprintln!("  kryptc emit-c [file.kr] [-o out.c]  Compile Krypt source to C99");
     eprintln!("  kryptc build [file.kr] [-o out]     Compile to a native binary via gcc");
@@ -21,6 +27,9 @@ fn print_usage() {
     eprintln!("  kryptc lsp                          Start Language Server Protocol over stdio");
     eprintln!();
     eprintln!("Options:");
+    eprintln!(
+        "  --locked                            Require a matching krypt.lock for compilation"
+    );
     eprintln!("  -h, --help                          Print help");
     eprintln!("  -V, --version                       Print version");
 }
@@ -45,7 +54,14 @@ fn main() {
     if cmd == "init" {
         let dir = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let (target_dir, proj_name) = if let Some(name) = args.get(1) {
-            (dir.join(name), name.clone())
+            (
+                dir.join(name),
+                dir.join(name)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("krypt_app")
+                    .to_string(),
+            )
         } else {
             let fallback = dir
                 .file_name()
@@ -79,7 +95,34 @@ fn main() {
         return;
     }
 
+    if matches!(cmd, "lock" | "tree") {
+        if args.len() != 1 {
+            fail("lock and tree take no arguments");
+        }
+        let cwd = env::current_dir().unwrap_or_else(|e| fail(e));
+        let (dir, manifest) = manifest_at(&cwd).unwrap_or_else(|| fail("cannot find krypt.toml"));
+        if !dir.join(&manifest.entry).is_file() {
+            fail(format!("missing project entry '{}'", manifest.entry));
+        }
+        let graph = project::Packages::resolve(&dir, manifest).unwrap_or_else(|e| fail(e));
+        if cmd == "tree" {
+            print!("{}", graph.lock_text());
+        } else {
+            let path = dir.join("krypt.lock");
+            fs::write(&path, graph.lock_text()).unwrap_or_else(|e| fail(e));
+            println!("Wrote {}", path.display());
+        }
+        return;
+    }
     let (input_path, manifest_opt, out_flag) = resolve_target_and_output(&args[1..]);
+    if args[1..].iter().any(|a| a == "--locked") {
+        let file = input_path.canonicalize().unwrap_or_else(|e| fail(e));
+        let (dir, m) = manifest_at(file.parent().unwrap())
+            .unwrap_or_else(|| fail("--locked requires krypt.toml"));
+        project::Packages::resolve(&dir, m)
+            .and_then(|p| p.verify_lock(&dir))
+            .unwrap_or_else(|e| fail(e));
+    }
 
     match cmd {
         "check" => {
@@ -168,12 +211,25 @@ fn main() {
     }
 }
 
+fn fail(message: impl std::fmt::Display) -> ! {
+    eprintln!("error: {message}");
+    process::exit(1)
+}
+
+fn manifest_at(dir: &Path) -> Option<(PathBuf, KryptManifest)> {
+    project::find_manifest(dir).unwrap_or_else(|e| fail(format!("{e} [K0401]")))
+}
+
 fn resolve_target_and_output(rest: &[String]) -> (PathBuf, Option<KryptManifest>, Option<PathBuf>) {
     let mut input_file: Option<PathBuf> = None;
     let mut out_flag: Option<PathBuf> = None;
     let mut i = 0;
     while i < rest.len() {
         let arg = &rest[i];
+        if arg == "--locked" {
+            i += 1;
+            continue;
+        }
         if arg == "-o" {
             if i + 1 < rest.len() {
                 out_flag = Some(PathBuf::from(&rest[i + 1]));
@@ -186,8 +242,9 @@ fn resolve_target_and_output(rest: &[String]) -> (PathBuf, Option<KryptManifest>
         } else if !arg.starts_with('-') && input_file.is_none() {
             input_file = Some(PathBuf::from(arg));
         } else if arg.starts_with('-') {
-            eprintln!("error: unknown flag '{}'", arg);
-            process::exit(1);
+            fail(format!("unknown flag '{arg}'"));
+        } else {
+            fail(format!("unexpected extra input '{arg}'"));
         }
         i += 1;
     }
@@ -196,15 +253,12 @@ fn resolve_target_and_output(rest: &[String]) -> (PathBuf, Option<KryptManifest>
         let abs_dir = fs::canonicalize(&file)
             .ok()
             .and_then(|p| p.parent().map(|d| d.to_path_buf()));
-        let manifest = abs_dir
-            .as_deref()
-            .and_then(project::find_manifest)
-            .map(|(_, m)| m);
+        let manifest = abs_dir.as_deref().and_then(manifest_at).map(|(_, m)| m);
         return (file, manifest, out_flag);
     }
 
     let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    if let Some((proj_root, manifest)) = project::find_manifest(&cwd) {
+    if let Some((proj_root, manifest)) = manifest_at(&cwd) {
         let entry = proj_root.join(&manifest.entry);
         return (entry, Some(manifest), out_flag);
     }
@@ -249,7 +303,7 @@ fn run_fmt(rest: &[String]) {
 
     if files.is_empty() {
         let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        if let Some((proj_root, manifest)) = project::find_manifest(&cwd) {
+        if let Some((proj_root, manifest)) = manifest_at(&cwd) {
             let src_dir = proj_root.join("src");
             if src_dir.is_dir() {
                 collect_kr_files(&src_dir, &mut files);

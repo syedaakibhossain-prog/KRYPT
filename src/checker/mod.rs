@@ -459,8 +459,10 @@ fn unify_type_expr(te: &TypeExpr, concrete: &Type, map: &mut BTreeMap<String, Ty
 }
 
 fn is_builtin_impl_type(name: &str) -> bool {
-    matches!(name, "Channel" | "Mutex" | "Tensor" | "Tape" | "Var")
-        || builtin_impl_type(name).is_some()
+    matches!(
+        name,
+        "Channel" | "Mutex" | "Tensor" | "DenseModel" | "Tape" | "Var"
+    ) || builtin_impl_type(name).is_some()
 }
 
 fn builtin_impl_type(name: &str) -> Option<Type> {

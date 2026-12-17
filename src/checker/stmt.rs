@@ -523,9 +523,9 @@ impl Checker {
     ) -> Result<(), Diagnostic> {
         let target_ty = match target {
             AssignTarget::Var(name) => {
-                let (info, depth) = self.lookup_var_with_depth(name).ok_or_else(|| {
-                    Diagnostic::error(format!("cannot find variable '{}' in scope", name), span)
-                })?;
+                let (info, depth) = self
+                    .lookup_var_with_depth(name)
+                    .ok_or_else(|| self.unknown_binding(&name, span))?;
                 let info = info.clone();
                 if let Some(&par_depth) = self.parallel_scopes.last() {
                     if Self::contains_join_handle(&info.ty) && depth <= par_depth {
@@ -644,9 +644,10 @@ impl Checker {
                     ));
                 }
                 if let ExprKind::Var(name) = &target.kind {
-                    let info = self.lookup_var(name).cloned().ok_or_else(|| {
-                        Diagnostic::error(format!("cannot find variable '{}'", name), target.span)
-                    })?;
+                    let info = self
+                        .lookup_var(name)
+                        .cloned()
+                        .ok_or_else(|| self.unknown_binding(&name, target.span))?;
                     self.ensure_usable(name, target.span)?;
                     match &info.ty {
                         Type::Ref { is_mut: true, .. } => {}

@@ -1,6 +1,6 @@
 [package]
 name = "kryptc"
-version = "0.7.0"
+version = "0.9.0"
 edition = "2021"
 description = "Compiler for the Krypt systems programming language (Rust + Python inspired)"
 license = "MIT"

@@ -33,9 +33,10 @@ impl Checker {
 
         if matches!(inner.kind, ExprKind::Var(_) | ExprKind::SelfVal) {
             self.ensure_usable(&name, span)?;
-            let info = self.lookup_var(&name).cloned().ok_or_else(|| {
-                Diagnostic::error(format!("cannot find variable '{}'", name), span)
-            })?;
+            let info = self
+                .lookup_var(&name)
+                .cloned()
+                .ok_or_else(|| self.unknown_binding(&name, span))?;
             if is_mut {
                 if !info.is_mut {
                     return Err(Diagnostic::error(
@@ -199,9 +200,9 @@ impl Checker {
         span: Span,
     ) -> Result<(), Diagnostic> {
         self.ensure_usable(name, span)?;
-        let info = self.lookup_var(name).ok_or_else(|| {
-            Diagnostic::error(format!("cannot find variable '{}' in scope", name), span)
-        })?;
+        let info = self
+            .lookup_var(name)
+            .ok_or_else(|| self.unknown_binding(&name, span))?;
         if info.shared_borrows > 0 || info.mut_borrowed {
             return Err(Diagnostic::error(
                 format!("cannot mutate '{}' while it is borrowed", name),
@@ -230,10 +231,19 @@ impl Checker {
         }
     }
 
+    pub(super) fn unknown_binding(&self, name: &str, span: Span) -> Diagnostic {
+        Diagnostic::error(format!("cannot find variable '{name}' in scope"), span)
+            .with_code("K0201")
+            .suggest(
+                name,
+                self.scopes.iter().rev().flat_map(|s| s.bindings.keys()),
+            )
+    }
+
     pub(super) fn ensure_usable(&mut self, name: &str, span: Span) -> Result<(), Diagnostic> {
-        let info = self.lookup_var(name).ok_or_else(|| {
-            Diagnostic::error(format!("cannot find variable '{}' in scope", name), span)
-        })?;
+        let info = self
+            .lookup_var(name)
+            .ok_or_else(|| self.unknown_binding(&name, span))?;
         if !info.ty.is_copy() {
             self.moves.read(info.id, span);
         }
@@ -563,7 +573,8 @@ impl Checker {
         Err(Diagnostic::error(
             format!("type mismatch: expected '{}', found '{}'", expected, actual),
             span,
-        ))
+        )
+        .with_code("K0203"))
     }
 
     pub(super) fn record_expr_type(&mut self, span: Span, ty: Type) {
@@ -994,6 +1005,7 @@ impl Checker {
             | Type::Str
             | Type::OwnedString
             | Type::Tensor
+            | Type::DenseModel
             | Type::Never => true,
             Type::Vec(t) | Type::Box(t) | Type::Option(t) | Type::JoinHandle(t) => self.is_send(t),
             Type::Result(a, b) | Type::HashMap(a, b) => self.is_send(a) && self.is_send(b),
@@ -1046,6 +1058,7 @@ impl Checker {
             | Type::Str
             | Type::OwnedString
             | Type::Tensor
+            | Type::DenseModel
             | Type::Never => true,
             Type::Vec(t) | Type::Box(t) | Type::Option(t) | Type::Slice(t) => self.is_sync(t),
             Type::Result(a, b) | Type::HashMap(a, b) => self.is_sync(a) && self.is_sync(b),

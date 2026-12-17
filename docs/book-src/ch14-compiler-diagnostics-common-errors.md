@@ -15,7 +15,7 @@ def demonstrate_error():
 Running `kryptc check bad.kr` on that file produces the following diagnostic.
 
 ```text
-error: use of moved value 's' (moved on a reachable path at line 7)
+error: use of moved value 's' (moved on a reachable path at line 7) [K0301]
   --> bad.kr:7:17
   |
 7 |         consume(s)

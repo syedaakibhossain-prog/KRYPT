@@ -1,0 +1,25 @@
+import std.ml
+
+# Replace these example parameters with trained weights and row biases.
+def main() -> Result[(), str]:
+    let w1 = Tensor.from_vec_f32(2, 3, [1.0, 0.0, -1.0, 0.0, 1.0, -1.0])?
+    let b1 = Tensor.zeros_f32(1, 3)
+    let w2 = Tensor.from_vec_f32(3, 2, [1.0, 0.0, 0.0, 1.0, 0.1, 0.1])?
+    let b2 = Tensor.zeros_f32(1, 2)
+    let mut model = DenseModel.new()
+    model.add(&w1, &b1, "tanh")?
+    model.add(&w2, &b2, "softmax")?
+    model.save("classifier.kmodel")?
+
+    let loaded = DenseModel.load("classifier.kmodel")?
+    let x = Tensor.eye_f32(2)
+    let probabilities = loaded.predict(&x)?
+    let classes = probabilities.argmax_rows()
+    println("Predicted classes = {}, {}", classes[0], classes[1])
+
+    let hidden = x.matmul(&w1).add_bias(&b1).tanh()
+    let expected = hidden.matmul(&w2).add_bias(&b2).softmax()
+    assert(probabilities.is_f32(), "preserved Float32 weights")
+    assert(std.ml.mse(&probabilities, &expected) == 0.0, "identical predictions")
+    assert(classes[0] == 0 and classes[1] == 1, "expected classes")
+    return Ok(())

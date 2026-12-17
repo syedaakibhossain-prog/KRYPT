@@ -672,7 +672,7 @@ impl<'a> Codegen<'a> {
                 let ac = self.emit_expr(&args[0]);
                 return format!("krypt_new_{}({})", mname, ac);
             }
-            s if s.starts_with("Tensor.") || s == "Tape.new" => {
+            s if s.starts_with("Tensor.") || s.starts_with("DenseModel.") || s == "Tape.new" => {
                 if let Some(c) = self.emit_ml_static(full_expr, bname, args) {
                     return c;
                 }
@@ -699,6 +699,7 @@ impl<'a> Codegen<'a> {
                         | "Result.is_ok"
                         | "Result.is_err"
                 ) || bname.starts_with("Tensor.")
+                    || bname.starts_with("DenseModel.")
                     || bname.starts_with("Tape."))
                 && !matches!(
                     receiver.kind,
@@ -1107,7 +1108,10 @@ impl<'a> Codegen<'a> {
                 let ac = self.emit_expr(&args[0]);
                 format!("(({}) + ({}))", recv_c, ac)
             }
-            _ if bname.starts_with("Tensor.") || bname.starts_with("Tape.") => {
+            _ if bname.starts_with("Tensor.")
+                || bname.starts_with("DenseModel.")
+                || bname.starts_with("Tape.") =>
+            {
                 self.emit_ml_method(full_expr, &ptr_expr, bname, args)
             }
             _ => "((void)0)".to_string(),

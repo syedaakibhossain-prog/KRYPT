@@ -84,6 +84,11 @@ impl<'a> JsonParser<'a> {
         }
     }
 
+    pub(super) fn finished(&mut self) -> bool {
+        self.skip_ws();
+        self.pos == self.bytes.len()
+    }
+
     fn skip_ws(&mut self) {
         while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_whitespace() {
             self.pos += 1;
@@ -120,6 +125,18 @@ impl<'a> JsonParser<'a> {
         }
     }
 
+    fn hex_unit(&mut self) -> Result<u32, String> {
+        let bytes = self
+            .bytes
+            .get(self.pos..self.pos + 4)
+            .ok_or("short unicode escape")?;
+        if !bytes.iter().all(u8::is_ascii_hexdigit) {
+            return Err("invalid unicode escape".into());
+        }
+        self.pos += 4;
+        u32::from_str_radix(std::str::from_utf8(bytes).unwrap(), 16).map_err(|e| e.to_string())
+    }
+
     fn parse_string(&mut self) -> Result<String, String> {
         self.pos += 1; // '"'
         let mut s = String::new();
@@ -145,18 +162,24 @@ impl<'a> JsonParser<'a> {
                     b't' => s.push('\t'),
                     b'u' => {
                         self.pos += 1;
-                        if self.pos + 4 > self.bytes.len() {
-                            return Err("invalid unicode escape".to_string());
-                        }
-                        let hex = std::str::from_utf8(&self.bytes[self.pos..self.pos + 4])
-                            .map_err(|e| e.to_string())?;
-                        let code = u32::from_str_radix(hex, 16).map_err(|e| e.to_string())?;
-                        if let Some(ch) = char::from_u32(code) {
-                            s.push(ch);
-                        }
-                        self.pos += 3;
+                        let first = self.hex_unit()?;
+                        let code = if (0xd800..=0xdbff).contains(&first) {
+                            if !self.bytes[self.pos..].starts_with(b"\\u") {
+                                return Err("missing low surrogate".into());
+                            }
+                            self.pos += 2;
+                            let second = self.hex_unit()?;
+                            if !(0xdc00..=0xdfff).contains(&second) {
+                                return Err("invalid low surrogate".into());
+                            }
+                            0x10000 + ((first - 0xd800) << 10) + (second - 0xdc00)
+                        } else {
+                            first
+                        };
+                        s.push(char::from_u32(code).ok_or("invalid unicode scalar")?);
+                        continue;
                     }
-                    other => s.push(other as char),
+                    _ => return Err("invalid string escape".into()),
                 }
                 self.pos += 1;
             } else {

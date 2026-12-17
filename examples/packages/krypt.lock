@@ -1,0 +1,5 @@
+# krypt.lock v1
+root demo
+package calc 1.0.0 "src/lib.kr"
+package demo 0.1.0 "src/main.kr"
+  dependency calc "lib/calc"

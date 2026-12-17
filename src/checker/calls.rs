@@ -360,6 +360,8 @@ impl Checker {
         // Concrete user-defined or extern function
         let sig = self.fns.get(&call_name).cloned().ok_or_else(|| {
             Diagnostic::error(format!("unknown function '{}'", name), callee.span)
+                .with_code("K0202")
+                .suggest(&name, self.fns.keys().chain(self.generic_fns.keys()))
         })?;
 
         if sig.is_unsafe && self.unsafe_depth == 0 {
@@ -509,6 +511,9 @@ impl Checker {
             }
             ExprKind::Var(name) if name == "Tensor" => {
                 return self.check_tensor_static_call(method, args, span);
+            }
+            ExprKind::Var(name) if name == "DenseModel" => {
+                return self.check_dense_model_call(None, method, args, span);
             }
             ExprKind::Var(name) if name == "Tape" && method == "new" => {
                 if !args.is_empty() {
@@ -689,6 +694,9 @@ impl Checker {
             }
             ExprKind::Var(name) if name == "Tensor" => {
                 return self.check_tensor_static_call(method, args, span);
+            }
+            ExprKind::Var(name) if name == "DenseModel" => {
+                return self.check_dense_model_call(None, method, args, span);
             }
             ExprKind::Var(name) if name == "Tape" && method == "new" => {
                 if !args.is_empty() {
@@ -1426,6 +1434,9 @@ impl Checker {
                 if let Some(res) = self.check_tensor_method_call(receiver, method, args, span)? {
                     return Ok(res);
                 }
+            }
+            (Type::DenseModel, _) => {
+                return self.check_dense_model_call(Some(receiver), method, args, span);
             }
             (Type::Tape, _) => {
                 if let Some(res) = self.check_tape_method_call(receiver, method, args, span)? {

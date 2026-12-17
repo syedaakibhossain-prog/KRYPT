@@ -27,7 +27,10 @@ impl LoadError {
 
     pub fn render(&self) -> String {
         if self.source.is_empty() {
-            format!("error: {}: {}\n", self.filename, self.diagnostic.message)
+            format!(
+                "error: {}: {} [{}]\n",
+                self.filename, self.diagnostic.message, self.diagnostic.code
+            )
         } else {
             self.diagnostic.render(&self.filename, &self.source)
         }
@@ -73,11 +76,25 @@ fn load_program_inner(
         .unwrap_or_else(|| Path::new("."))
         .to_path_buf();
 
+    let packages = crate::project::find_manifest(&root_dir)
+        .and_then(|found| {
+            found
+                .map(|(dir, m)| crate::project::Packages::resolve(&dir, m))
+                .transpose()
+        })
+        .map_err(|message| LoadError {
+            entry_import: None,
+            filename: entry_path.display().to_string(),
+            source: String::new(),
+            diagnostic: Diagnostic::error(message, Span::default()).with_code("K0401"),
+        })?
+        .unwrap_or_default();
     let mut loader = Loader {
+        packages,
         root_dir,
         ..Loader::default()
     };
-    loader.load(entry_path, None, None, override_entry_source)?;
+    loader.load(entry_path, None, None, override_entry_source, None)?;
     expand_std(&mut loader.items, &mut loader.sources)?;
     Ok(LoadedProgram {
         entry_filename: entry_path.display().to_string(),
@@ -159,6 +176,7 @@ fn expand_std(items: &mut Vec<Item>, sources: &mut SourceMap) -> Result<(), Load
 
 #[derive(Default)]
 struct Loader {
+    packages: crate::project::Packages,
     root_dir: PathBuf,
     sources: SourceMap,
     visited: HashSet<PathBuf>,
@@ -173,6 +191,7 @@ impl Loader {
         entry_import: Option<Span>,
         ns: Option<String>,
         override_source: Option<&str>,
+        owner: Option<&str>,
     ) -> Result<(), LoadError> {
         let is_entry = entry_import.is_none();
         let canonical = fs::canonicalize(file_path).map_err(|e| LoadError {
@@ -220,6 +239,7 @@ impl Loader {
             })?;
 
         let cur_dir = canonical.parent().unwrap_or_else(|| Path::new("."));
+        let package_root = self.packages.module_root(owner);
 
         for item in parsed.items {
             match item {
@@ -230,7 +250,17 @@ impl Loader {
                     }
                     let alias = imp.path.last().cloned().unwrap_or_default();
                     self.aliases.insert(alias.clone());
-                    let target = resolve_import_path(cur_dir, &self.root_dir, &imp.path)
+                    let dependency = if imp.path.len() == 1 {
+                        self.packages.dependency(owner, &alias)
+                    } else {
+                        None
+                    };
+                    let next_owner = if dependency.is_some() {
+                        Some(alias.as_str())
+                    } else {
+                        owner
+                    };
+                    let target = dependency.or_else(|| resolve_import_path(cur_dir, package_root.as_deref().unwrap_or(&self.root_dir), &imp.path))
                         .ok_or_else(|| LoadError {
                             entry_import,
                             filename: filename.clone(),
@@ -238,9 +268,15 @@ impl Loader {
                             diagnostic: Diagnostic::error(
                                 format!("cannot find module '{}'", imp.path.join(".")),
                                 imp.span,
-                            ),
+                            ).with_code("K0402").with_hint("Check the module path or declare a local package in [dependencies]."),
                         })?;
-                    self.load(&target, entry_import.or(Some(imp.span)), Some(alias), None)?;
+                    self.load(
+                        &target,
+                        entry_import.or(Some(imp.span)),
+                        Some(alias.clone()),
+                        None,
+                        next_owner,
+                    )?;
                 }
                 Item::Fn(mut f) => {
                     if !is_entry && f.name == "main" {

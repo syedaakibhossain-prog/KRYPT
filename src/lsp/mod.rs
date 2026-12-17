@@ -5,6 +5,7 @@ use crate::checker::CheckedModule;
 use crate::types::Type;
 
 mod json;
+mod navigation;
 
 use json::*;
 
@@ -29,14 +30,30 @@ impl LspServer {
 
     /// Processes one JSON-RPC message string, returning outbound JSON payloads and whether to exit.
     pub fn handle_message(&mut self, msg: &str) -> (Vec<String>, bool) {
-        let Ok(json) = JsonParser::new(msg).parse_value() else {
-            return (Vec::new(), false);
+        let mut parser = JsonParser::new(msg);
+        let Ok(json) = parser.parse_value() else {
+            return (
+                vec![json_rpc_error(&Json::Null, -32700, "Parse error")],
+                false,
+            );
         };
+        if !parser.finished() {
+            return (
+                vec![json_rpc_error(&Json::Null, -32700, "Parse error")],
+                false,
+            );
+        }
         let method = json.get("method").and_then(Json::as_str).unwrap_or("");
         let id = json.get("id").cloned();
         let params = json.get("params");
 
         let mut outbound = Vec::new();
+        if self.shutdown && method != "exit" {
+            if let Some(req_id) = id {
+                outbound.push(json_rpc_error(&req_id, -32600, "Server has shut down"));
+            }
+            return (outbound, false);
+        }
         match method {
             "initialize" => {
                 if let Some(req_id) = id {
@@ -49,6 +66,9 @@ impl LspServer {
                                     Json::Num(1.0, "1".to_string()),
                                 ),
                                 ("hoverProvider".to_string(), Json::Bool(true)),
+                                ("documentSymbolProvider".into(), Json::Bool(true)),
+                                ("definitionProvider".into(), Json::Bool(true)),
+                                ("completionProvider".into(), Json::Obj(vec![])),
                                 ("documentFormattingProvider".to_string(), Json::Bool(true)),
                             ]),
                         ),
@@ -131,6 +151,16 @@ impl LspServer {
                 {
                     self.docs.remove(uri);
                     outbound.push(empty_diagnostics(uri));
+                }
+            }
+            "textDocument/documentSymbol"
+            | "textDocument/definition"
+            | "textDocument/completion" => {
+                if let Some(req_id) = id {
+                    let result = params
+                        .and_then(|p| navigation::respond(method, p, &self.docs))
+                        .unwrap_or(Json::Null);
+                    outbound.push(json_rpc_response(&req_id, result));
                 }
             }
             "textDocument/hover" => {
@@ -316,6 +346,7 @@ fn publish_diagnostics(uri: &str, text: &str) -> String {
                         ),
                     ]),
                 ),
+                ("code".to_string(), Json::Str(diag.code.into())),
                 ("severity".to_string(), Json::Num(1.0, "1".to_string())),
                 ("source".to_string(), Json::Str("kryptc".to_string())),
                 ("message".to_string(), Json::Str(msg)),
@@ -507,6 +538,12 @@ fn read_lsp_frame<R: BufRead>(reader: &mut R) -> io::Result<Option<String>> {
     let len = content_length.ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidData, "missing Content-Length header")
     })?;
+    if len > 32 * 1024 * 1024 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "LSP frame exceeds 32 MiB",
+        ));
+    }
     let mut buf = vec![0u8; len];
     reader.read_exact(&mut buf)?;
     String::from_utf8(buf)

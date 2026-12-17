@@ -73,6 +73,8 @@ Rebuild the compiler after changing a bundled package or a runtime header. Their
 | Command | Description |
 |---------|-------------|
 | `kryptc init [name]` | Scaffolds a new project (`krypt.toml`, `src/main.kr`, `.gitignore`) |
+| `kryptc tree` | Print the resolved local package graph |
+| `kryptc lock` | Record the graph in `krypt.lock` |
 | `kryptc check [file.kr]` | Type-checks and borrow-checks `<file.kr>` (or `krypt.toml` entry if omitted) |
 | `kryptc emit-c [file.kr] [-o out.c]` | Prints or writes the generated ISO C99 source code |
 | `kryptc build [file.kr] [-o out]` | Compiles to a native executable via `gcc` (linking `krypt.toml` libs/flags) |

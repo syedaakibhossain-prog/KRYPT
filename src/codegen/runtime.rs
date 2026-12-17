@@ -34,10 +34,15 @@ impl<'a> Codegen<'a> {
         self.line(include_str!("../../runtime/core.h"));
         if self.checked.uses_ml {
             self.line(include_str!("../../runtime/ml.h"));
+            self.line(include_str!("../../runtime/dense_model.h"));
             if self
                 .checked
                 .result_types
                 .contains(&(Type::Tensor, Type::Str))
+                || self
+                    .checked
+                    .result_types
+                    .contains(&(Type::DenseModel, Type::Str))
                 || self.checked.result_types.contains(&(Type::Unit, Type::Str))
             {
                 self.line(include_str!("../../runtime/tensor_io.h"));

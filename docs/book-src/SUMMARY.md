@@ -33,3 +33,4 @@
 
 - [Language Specification](spec.md)
 - [Native C99 interface](native-runtime.md)
+- [Matrix benchmarks](benchmarks.md)

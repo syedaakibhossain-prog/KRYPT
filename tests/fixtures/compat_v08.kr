@@ -1,0 +1,9 @@
+import std.stats
+
+def main():
+    let samples = [1.0, 2.0, 3.0]
+    let matrix = Tensor.ones_f32(3, 2)
+    let batch = matrix.batch(1, 2)
+    assert(batch.rows() == 1 and batch.is_f32(), "tail")
+    assert(stats.mean(&samples).unwrap_or(0.0) == 2.0, "mean")
+    println("value={}, samples={}", 2 + 3 * 4, samples.len())

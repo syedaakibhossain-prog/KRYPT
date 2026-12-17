@@ -1057,6 +1057,7 @@ impl<'a> Codegen<'a> {
         match ty {
             Type::OwnedString => format!("krypt_string_drop({})", ptr_expr),
             Type::Tensor => format!("krypt_drop_Tensor({})", ptr_expr),
+            Type::DenseModel => format!("krypt_drop_DenseModel({})", ptr_expr),
             Type::Tape => format!("krypt_drop_Tape({})", ptr_expr),
             Type::Vec(_)
             | Type::Box(_)

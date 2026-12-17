@@ -49,7 +49,7 @@ impl Checker {
         self.needs_math = true;
         self.uses_ml = true;
         let ret = match method {
-            "zeros" | "ones" => {
+            "zeros" | "ones" | "zeros_f32" | "ones_f32" => {
                 if args.len() != 2 {
                     return Err(Diagnostic::error(
                         format!("Tensor.{}(rows, cols) expects 2 arguments", method),
@@ -60,40 +60,48 @@ impl Checker {
                 self.check_i64_arg(&args[1])?;
                 Type::Tensor
             }
-            "eye" => {
+            "eye" | "eye_f32" => {
                 if args.len() != 1 {
-                    return Err(Diagnostic::error("Tensor.eye(n) expects 1 argument", span));
+                    return Err(Diagnostic::error(
+                        format!("Tensor.{method}(n) expects 1 argument"),
+                        span,
+                    ));
                 }
                 self.check_i64_arg(&args[0])?;
                 Type::Tensor
             }
-            "from_vec" => {
+            "from_vec" | "from_vec_f32" => {
                 if args.len() != 3 {
                     return Err(Diagnostic::error(
-                        "Tensor.from_vec(rows, cols, data) expects 3 arguments",
+                        format!("Tensor.{method}(rows, cols, data) expects 3 arguments"),
                         span,
                     ));
                 }
                 self.check_i64_arg(&args[0])?;
                 self.check_i64_arg(&args[1])?;
-                let vec_f64 = Type::Vec(Box::new(Type::F64));
+                let elem = if method == "from_vec_f32" {
+                    Type::F32
+                } else {
+                    Type::F64
+                };
+                let vector = Type::Vec(Box::new(elem));
                 let data_ty = if matches!(args[2].kind, ExprKind::VecLit(_)) {
-                    self.check_expr(&args[2], Some(&vec_f64))?
+                    self.check_expr(&args[2], Some(&vector))?
                 } else {
                     self.check_expr_borrow_read(&args[2])?
                 };
-                if peel_ref(&data_ty) != &vec_f64 {
+                if peel_ref(&data_ty) != &vector {
                     return Err(Diagnostic::error(
-                        format!("expected 'Vec[f64]' or '&Vec[f64]', found '{}'", data_ty),
+                        format!("expected '{vector}' or '&{vector}', found '{}'", data_ty),
                         args[2].span,
                     ));
                 }
                 Type::Result(Box::new(Type::Tensor), Box::new(Type::Str))
             }
-            "uniform" => {
+            "uniform" | "uniform_f32" => {
                 if args.len() != 5 {
                     return Err(Diagnostic::error(
-                        "Tensor.uniform(rows, cols, lo, hi, seed) expects 5 arguments",
+                        format!("Tensor.{method}(rows, cols, lo, hi, seed) expects 5 arguments"),
                         span,
                     ));
                 }
@@ -104,10 +112,10 @@ impl Checker {
                 self.check_i64_arg(&args[4])?;
                 Type::Tensor
             }
-            "randn" => {
+            "randn" | "randn_f32" => {
                 if args.len() != 3 {
                     return Err(Diagnostic::error(
-                        "Tensor.randn(rows, cols, seed) expects 3 arguments",
+                        format!("Tensor.{method}(rows, cols, seed) expects 3 arguments"),
                         span,
                     ));
                 }
@@ -177,7 +185,14 @@ impl Checker {
                 self.check_f64_arg(&args[2])?;
                 Type::Unit
             }
-            "clone" | "transpose" | "relu" | "sigmoid" | "tanh" | "softmax" => {
+            "is_f32" => {
+                if !args.is_empty() {
+                    return Err(Diagnostic::error(".is_f32() takes 0 arguments", span));
+                }
+                Type::Bool
+            }
+            "clone" | "to_f32" | "to_f64" | "transpose" | "relu" | "sigmoid" | "tanh"
+            | "softmax" => {
                 if !args.is_empty() {
                     return Err(Diagnostic::error(
                         format!(".{}() takes 0 arguments", method),
@@ -186,10 +201,25 @@ impl Checker {
                 }
                 Type::Tensor
             }
-            "slice_rows" => {
-                if args.len() != 2 {
+            "batch_count" => {
+                if args.len() != 1 {
                     return Err(Diagnostic::error(
-                        ".slice_rows(start, end) takes 2 arguments",
+                        ".batch_count(size) takes 1 argument",
+                        span,
+                    ));
+                }
+                self.check_i64_arg(&args[0])?;
+                Type::I64
+            }
+            "slice_rows" | "batch" => {
+                if args.len() != 2 {
+                    let signature = if method == "batch" {
+                        ".batch(index, size)"
+                    } else {
+                        ".slice_rows(start, end)"
+                    };
+                    return Err(Diagnostic::error(
+                        format!("{signature} takes 2 arguments"),
                         span,
                     ));
                 }
@@ -266,6 +296,49 @@ impl Checker {
             .call_targets
             .insert(span.id, CallTarget::Builtin(format!("Tensor.{}", method)));
         Ok(Some(ret))
+    }
+
+    pub(super) fn check_dense_model_call(
+        &mut self,
+        receiver: Option<&Expr>,
+        method: &str,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<Type, Diagnostic> {
+        self.needs_math = true;
+        self.uses_ml = true;
+        let fallible = |ty| Type::Result(Box::new(ty), Box::new(Type::Str));
+        let ret = match (receiver, method, args) {
+            (None, "new", []) => Type::DenseModel,
+            (None, "load", [path]) => {
+                self.check_str_like_arg(path)?;
+                fallible(Type::DenseModel)
+            }
+            (Some(model), "add", [weights, bias, activation]) => {
+                self.ensure_mut_receiver(model, "DenseModel", span)?;
+                self.check_tensor_ref_arg(weights)?;
+                self.check_tensor_ref_arg(bias)?;
+                self.check_str_like_arg(activation)?;
+                fallible(Type::Unit)
+            }
+            (Some(_), "save", [path]) => {
+                self.check_str_like_arg(path)?;
+                fallible(Type::Unit)
+            }
+            (Some(_), "predict", [input]) => {
+                self.check_tensor_ref_arg(input)?;
+                fallible(Type::Tensor)
+            }
+            _ => return Err(Diagnostic::error(
+                format!("invalid DenseModel.{method} call. Use DenseModel.new(), DenseModel.load(path), model.add(&weights, &bias, activation), model.save(path) or model.predict(&input)"),
+                span,
+            )),
+        };
+        self.register_generic_type(&ret);
+        self.info
+            .call_targets
+            .insert(span.id, CallTarget::Builtin(format!("DenseModel.{method}")));
+        Ok(ret)
     }
 
     pub(super) fn check_tape_method_call(

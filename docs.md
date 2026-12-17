@@ -1,4 +1,4 @@
-# The Krypt Programming Language (v0.7.0 development)
+# The Krypt Programming Language (v0.9.0)
 
 Krypt uses indentation, static types and ownership to compile `.kr` programs to native executables through C99. This guide describes the compiler in this checkout. Run `kryptc --version` before trying a newer feature with an installed binary.
 
@@ -146,6 +146,8 @@ Rebuild the compiler after changing a bundled package or a runtime header. Their
 | Command | Description |
 |---------|-------------|
 | `kryptc init [name]` | Scaffolds a new project (`krypt.toml`, `src/main.kr`, `.gitignore`) |
+| `kryptc tree` | Print the resolved local package graph |
+| `kryptc lock` | Record the graph in `krypt.lock` |
 | `kryptc check [file.kr]` | Type-checks and borrow-checks `<file.kr>` (or `krypt.toml` entry if omitted) |
 | `kryptc emit-c [file.kr] [-o out.c]` | Prints or writes the generated ISO C99 source code |
 | `kryptc build [file.kr] [-o out]` | Compiles to a native executable via `gcc` (linking `krypt.toml` libs/flags) |
@@ -850,7 +852,7 @@ def demonstrate_error():
 Running `kryptc check bad.kr` on that file produces the following diagnostic.
 
 ```text
-error: use of moved value 's' (moved on a reachable path at line 7)
+error: use of moved value 's' (moved on a reachable path at line 7) [K0301]
   --> bad.kr:7:17
   |
 7 |         consume(s)
@@ -1240,6 +1242,36 @@ Run `kryptc check`, `kryptc build`, `kryptc run` or `kryptc test` from the proje
 
 ---
 
+### Local dependencies and reproducible builds
+
+The [packages example](examples/packages/) contains an application and a source library. The application declares the directory of the library relative to its own manifest.
+
+```toml
+[dependencies]
+calc = "lib/calc"
+```
+
+The library's `krypt.toml` declares `name = "calc"` and `entry = "src/lib.kr"` in `[package]`. Its entry exports a function called `twice`.
+
+```krypt
+import calc
+
+def main():
+    println("{}", calc.twice(21))
+```
+
+From the application directory, inspect the resolved dependencies and record them before running.
+
+```bash
+kryptc tree
+kryptc lock
+kryptc run --locked
+```
+
+Commit the lockfile and the source directories together. A changed version, path, entry or dependency edge requires an explicit lock refresh. Local source edits alone leave the graph unchanged. The same `--locked` check works with `check`, `build`, `emit-c` and `test`. Dependency manifests cannot add native compiler flags. Put required build settings in the root. The resolver reports cycles and conflicting package names without fetching anything from a network.
+
+---
+
 ## 20. Standard Library and Error Propagation
 
 ### The `?` Error Propagation Operator
@@ -1441,11 +1473,19 @@ kryptc fmt
 kryptc fmt --check examples/dyn_traits.kr
 ```
 
+### Reading diagnostics
+
+For a misspelled local variable, `kryptc check` reports `K0201` and suggests a nearby binding when the best match is unique. Unknown functions use `K0202`, type mismatches use `K0203` and use after move uses `K0301`. The [specification](docs/SPEC.md) lists the complete set of code categories. For a malformed manifest, read the file name and line number first. The compiler stops at the closest manifest.
+
 ### Built-in Language Server (`kryptc lsp`)
 
 `kryptc lsp` starts a zero-dependency Language Server Protocol server speaking JSON-RPC 2.0 (`Content-Length` framing) over standard I/O:
 
 - **`textDocument/publishDiagnostics`**: Real-time lexing, parsing, type checking, and borrow checking errors with spans and `help:` hints on `didOpen`, `didChange`, and `didSave` (including resolving local sibling module `import`s for `file://` workspaces).
+- `textDocument/documentSymbol` lists top-level functions, structs, enums and traits in the open buffer.
+- `textDocument/definition` locates a unique top-level declaration by name in the same file. It does not resolve methods or imported definitions.
+- `textDocument/completion` offers language keywords and detected top-level names. A document with lexical errors still receives keywords.
+- Positions use zero-based UTF-16 code units. An open file uses full-text synchronization. Closing the file clears editor diagnostics.
 - **`textDocument/hover`**: Inspects inferred types of expressions, `let` bindings, function signatures, structs, enums, and traits under the cursor.
 - **`textDocument/formatting`**: Formats `.kr` documents in memory using `kryptc fmt`.
 - **VS Code Extension ([`editors/vscode-krypt/`](editors/vscode-krypt/README.md))**: Packages syntax highlighting, indentation rules, `kryptc lsp` diagnostics/hover/formatting, and Run/Test commands into an installable `.vsix`.
@@ -1503,6 +1543,10 @@ def main() -> i64:
 - [`examples/ml_training.kr`](examples/ml_training.kr) — Built-in `Tensor`, reverse-mode autograd `Tape`, Adam/SGD training, and `std.ml.accuracy`
 - [`examples/modules_demo/`](examples/modules_demo/) — Multi-file `import` + `krypt.toml` project
 
+### Compatibility and performance
+
+Run `cargo test --locked --test compatibility` for CLI behavior, v0.8 programs and tensor files, package resolution, editor messages and diagnostic codes. Run `python benchmarks/run.py` with GCC installed to produce CSV, JSON and Markdown under `target/benchmarks/`. The [standalone benchmark snapshot](https://github.com/syedaakibhossain-prog/KRYPT/tree/benchmarks-v0.9.0/v0.9.0-benchmarks) includes the exact comparison kernels. Performance varies by workload and machine.
+
 ### Compiler roadmap
 
 | Version | Scope |
@@ -1510,9 +1554,9 @@ def main() -> i64:
 | v0.4.1 | Stabilized loop moves, reference returns, cross-entropy and input validation. |
 | v0.5.0 | Added source tracking, typed statements and control flow for checking returns. |
 | v0.6.0 | Extended move analysis across loops and branches, tracked borrow origins and planned cleanup. |
-| v0.7.0 development | Bundled source packages, shared native signatures and the versioned C99 interface. |
-| v0.8.0 planned | Float32 tensors, lower autograd memory use, gradient checks, mini-batches, faster matrix multiplication, model serialization and inference. |
-| v0.9.0 planned | Diagnostics, editor tooling, compatibility tests, package management, benchmarks and the language specification. |
+| v0.7.0 | Bundled source packages, shared native signatures and the versioned C99 interface. |
+| v0.8.0 | Float32 tensors, row mini-batches, on-demand gradients, numerical gradient testing, paired-row matrix multiplication, dense model serialization and inference. |
+| v0.9.0 | Coded diagnostics, editor navigation, compatibility tests, offline packages and lockfiles, reproducible matrix benchmarks and the v0.9 specification. |
 | v1.0.0 goal | Defined language semantics, compatibility commitments and documented memory safety boundaries. |
 
 ---
@@ -1620,7 +1664,26 @@ def main():
 
 ## 24. Built-In Machine Learning (`Tensor`, `Tape`/`Var`, `std.ml`)
 
-The current runtime uses dense two-dimensional `f64` tensors. The scalar type `f32` exists in Krypt, but tensor storage remains `f64`. Use `Tensor` operations for a forward pass and a `Tape` when you need gradients. Import `std.ml` for the dataset, metric and optimizer functions below.
+Krypt supports dense two-dimensional tensors with `f64` or `f32` storage. Use `Tensor` operations for a forward pass and a `Tape` when you need gradients. Import `std.ml` for the dataset, metric and optimizer functions below.
+
+### Choosing tensor precision
+
+Existing constructors and CSV imports use `f64`. Append `_f32` to `zeros`, `ones`, `eye`, `uniform`, `randn` or `from_vec` to allocate four bytes per element instead of eight. `Tensor.from_vec_f32` accepts a `Vec[f32]` or a borrow of one. An inline vector of float literals gets the expected type automatically.
+
+```krypt
+def main() -> Result[(), str]:
+    let x = Tensor.from_vec_f32(1, 2, [0.25, 0.75])?
+    let weights = Tensor.randn_f32(2, 10, 42).scale(0.05)
+    let scores = x.matmul(&weights)
+    assert(scores.is_f32(), "both inputs use f32")
+    return Ok(())
+```
+
+Use `to_f32()` and `to_f64()` to convert a tensor. Each returns an independent copy. Converting to `f32` can round values. Widening the result cannot restore discarded precision.
+
+Batches, activations and shape operations preserve storage precision. Mixing precisions in tensor arithmetic, bias addition or matrix multiplication gives an `f64` result. Matrix multiplication accumulates in `f64` and rounds once per output element. Scalar reads, reductions and loss values use `f64`. Each gradient matches the storage precision of its node. Optimizers keep the existing precision of each parameter and moment buffer.
+
+Run `cargo run --locked -- run examples/ml_float32.kr` to train a classifier with Float32 weights and Adam moments.
 
 ### One classification step
 
@@ -1648,7 +1711,7 @@ The gradient at `(0, 0)` is approximately `-0.0596015`. A gradient descent updat
 
 ### Dense 2D Matrices (`Tensor`)
 
-`Tensor` is an owned, contiguous heap-allocated `f64` matrix (`Send + Sync`, RAII auto-dropped):
+`Tensor` owns a contiguous heap allocation for its matrix and supports `Send + Sync`. Krypt releases the allocation when it drops the tensor.
 
 | Category | API | Return | Notes |
 |----------|-----|--------|-------|
@@ -1660,6 +1723,24 @@ The gradient at `(0, 0)` is approximately `-0.0596015`. A gradient descent updat
 | **Activations** | `.relu()`, `.sigmoid()`, `.tanh()`, `.softmax()` | `Tensor` | Numerically stable row-wise `softmax` |
 | **Reductions** | `.sum()`, `.mean()`, `.min()`, `.max()`, `.argmax_rows()` | `f64` / `Vec[i64]` | Scalar reductions and per-row argmax class IDs |
 | **Updates & I/O** | `.sub_scaled_mut(&grad, lr)`, `.save(path)`, `Tensor.load(path)` | `()`, `Result[..., str]` | In-place SGD update and binary `.ktensor` persistence |
+
+### Training in mini-batches
+
+`batch_count(size)` returns an `i64` count. Each call to `batch(index, size)` copies a consecutive group of rows into an independent tensor. With five rows and a batch size of two, the three batches contain two, two and one row. Zero rows yield zero batches. Sizes must be positive and indices start at zero. Invalid sizes or indices cause a runtime error.
+
+Keep features and labels in the same order. Use the same index and size for both tensors, and create a fresh tape per batch. For Adam, increment the step once per optimizer update.
+
+```krypt
+assert(x.rows() == y.rows(), "one label per sample")
+let size = 32
+let batches = x.batch_count(size)
+for i in 0..batches:
+    let xb = x.batch(i, size)
+    let yb = y.batch(i, size)
+    println("features = {}, labels = {}", xb.rows(), yb.rows())
+```
+
+Run `cargo run --locked -- run examples/ml_minibatch.kr` from the repository root for a complete training loop.
 
 ### Reverse-Mode Autograd (`Tape` & `Var`)
 
@@ -1676,7 +1757,7 @@ A `Var` is a node index in a particular tape. Keep each handle with the tape tha
 | `value(v)`, `grad(v)` | Return owned copies. Repeated calls allocate additional tensor buffers. |
 | `sgd_step(&mut w, vw, lr)` | Applies the gradient from `vw` to the original parameter `w`. |
 
-Create a fresh tape inside each training iteration. The tape stores values and gradient buffers until it is dropped. Reusing one tape and repeatedly recording operations grows the graph. For evaluation, use tensor methods directly, for example `x.matmul(&weights).add_bias(&bias).tanh()`.
+The tape retains recorded values until it is dropped. It allocates gradient buffers only as the reverse pass reaches each node. `zero_grad()` releases these buffers and keeps the graph. Reading an unallocated gradient returns a zero tensor with the original shape. For evaluation, use tensor methods directly, for example `x.matmul(&weights).add_bias(&bias).tanh()`.
 
 The following training function uses Adam for the first weight matrix and SGD for the remaining parameters. Keep the Adam moment buffers outside the loop. Run [ml_training.kr](examples/ml_training.kr) for the complete program with progress output.
 
@@ -1753,6 +1834,33 @@ Add `import std.ml` in the file that calls these functions.
 
 ### Saving and restoring tensors
 
-`weights.save("weights.ktensor")?` writes one tensor. Read it with `let weights = Tensor.load("weights.ktensor")?` inside a function returning a compatible `Result`. The current `KTENSOR1` format stores an eight-byte header, two native-order `i64` dimensions and row-major `f64` values. Use matching platforms and check shapes after loading.
+`weights.save("weights.ktensor")?` writes one tensor. Read it with `let weights = Tensor.load("weights.ktensor")?` inside a function returning a compatible `Result`. The eight-byte header identifies `KTENSOR1` for `f64` or `KTENSOR2` for `f32`. It precedes two native-order `i64` dimensions and the row-major payload. Use matching platforms and check shapes after loading. For older readers, convert to `f64` before saving.
 
 To reproduce a model, keep the network definition, feature scaling and class order alongside all weight and bias files. To resume Adam training, also save the moment tensors and record the update count. A tensor file alone contains none of that additional state.
+
+### Saving a dense network and predicting
+
+A `DenseModel` stores an ordered sequence of fully connected layers. For example, a trained digit classifier with a tanh hidden layer and sigmoid outputs can bundle its existing parameters in one file.
+
+```krypt
+def export_classifier() -> Result[(), str]:
+    let w1 = Tensor.load("w1.ktensor")?
+    let b1 = Tensor.load("b1.ktensor")?
+    let w2 = Tensor.load("w2.ktensor")?
+    let b2 = Tensor.load("b2.ktensor")?
+    let mut model = DenseModel.new()
+    model.add(&w1, &b1, "tanh")?
+    model.add(&w2, &b2, "sigmoid")?
+    model.save("digits.kmodel")?
+    return Ok(())
+
+def classify(input: &Tensor) -> Result[Tensor, str]:
+    let model = DenseModel.load("digits.kmodel")?
+    return model.predict(input)
+```
+
+Each `add` copies the current weights and bias, so later training updates leave the model unchanged. Supply a weight matrix of shape `inputs × outputs`, a bias of shape `1 × outputs` and one of `"linear"`, `"relu"`, `"tanh"`, `"sigmoid"` or `"softmax"`. Match the activations used during training. For raw logits, choose `"linear"`.
+
+For repeated predictions, load once outside the loop. Pass one row per sample with the same scaling and feature order used for training. For multiclass output, call `argmax_rows()` on the returned tensor to obtain column indices. The file contains the layers and their precision. Keep feature scaling, class labels and optimizer state separately.
+
+Run `cargo run --locked -- run examples/ml_model.kr` for a self-contained example. It writes or replaces `classifier.kmodel` in the working directory and checks that the loaded model produces the same scores as the original tensor operations.

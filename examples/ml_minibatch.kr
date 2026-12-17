@@ -1,0 +1,29 @@
+import std.ml
+
+# Fit y = 2x using two full batches and one final single-row batch.
+def main() -> Result[(), str]:
+    let x = Tensor.from_vec(5, 1, [1.0, 2.0, 3.0, 4.0, 5.0])?
+    let y = Tensor.from_vec(5, 1, [2.0, 4.0, 6.0, 8.0, 10.0])?
+    let mut weight = Tensor.zeros(1, 1)
+    let size = 2
+    assert(x.rows() == y.rows(), "one label per sample")
+    let batches = x.batch_count(size)
+
+    for epoch in 0..10:
+        for i in 0..batches:
+            let xb = x.batch(i, size)
+            let yb = y.batch(i, size)
+            let mut tape = Tape.new()
+            let features = tape.input(&xb)
+            let targets = tape.input(&yb)
+            let w = tape.param(&weight)
+            let prediction = tape.matmul(features, w)
+            let loss = tape.mse_loss(prediction, targets)
+            tape.backward(loss)
+            tape.sgd_step(&mut weight, w, 0.01)
+
+    let predictions = x.matmul(&weight)
+    let mse = std.ml.mse(&predictions, &y)
+    println("{} batches per epoch, weight = {}, MSE = {}", batches, weight.at(0, 0), mse)
+    assert(mse < 0.0001, "linear regression converged")
+    return Ok(())

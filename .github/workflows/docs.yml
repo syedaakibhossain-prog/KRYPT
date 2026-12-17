@@ -8,6 +8,7 @@ on:
       - "docs.md"
       - "docs/**"
       - "runtime/README.md"
+      - "benchmarks/results/report.md"
       - "book.toml"
       - ".github/scripts/generate_mdbook.py"
       - ".github/workflows/docs.yml"

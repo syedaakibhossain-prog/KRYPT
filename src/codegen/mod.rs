@@ -211,6 +211,7 @@ fn c_type(ty: &Type) -> String {
         Type::Str => "const char*".to_string(),
         Type::OwnedString => "KryptString".to_string(),
         Type::Tensor => "KryptTensor".to_string(),
+        Type::DenseModel => "KryptDenseModel".to_string(),
         Type::Tape => "KryptTape".to_string(),
         Type::Var => "KryptVar".to_string(),
         Type::Ref { is_mut, inner } => {

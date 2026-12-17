@@ -8,6 +8,7 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
 
 pub(crate) fn lex_file(source: &str, file: FileId) -> Result<Vec<Token>, Diagnostic> {
     let mut tokens = Lexer::new(source).tokenize().map_err(|mut d| {
+        d.code = "K0100";
         d.span.id.file = file;
         d
     })?;

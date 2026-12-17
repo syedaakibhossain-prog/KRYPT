@@ -72,7 +72,7 @@ impl Moves {
                                 let name = &self.names[id.0];
                                 return Err(Diagnostic::error(format!(
                                     "use of moved value '{}' (moved on a reachable path at line {})",
-                                    name, moved.line),span).with_hint(
+                                    name, moved.line),span).with_code("K0301").with_hint(
                                     "borrow the value or reinitialize it before this use on every path, including later iterations"));
                             }
                         }

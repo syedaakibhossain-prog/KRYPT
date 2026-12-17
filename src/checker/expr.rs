@@ -11,9 +11,9 @@ impl Checker {
             ExprKind::Var(name) => {
                 self.ensure_usable(name, expr.span)?;
                 let (ty, depth, mut_borrowed) = {
-                    let (info, d) = self.lookup_var_with_depth(name).ok_or_else(|| {
-                        Diagnostic::error(format!("cannot find variable '{}'", name), expr.span)
-                    })?;
+                    let (info, d) = self
+                        .lookup_var_with_depth(name)
+                        .ok_or_else(|| self.unknown_binding(&name, expr.span))?;
                     (info.ty.clone(), d, info.mut_borrowed)
                 };
                 if mut_borrowed {
@@ -685,9 +685,9 @@ impl Checker {
     ) -> Result<Type, Diagnostic> {
         self.ensure_usable(name, borrow_span)?;
         let (info, depth) = {
-            let (i, d) = self.lookup_var_with_depth(name).ok_or_else(|| {
-                Diagnostic::error(format!("cannot find variable '{}'", name), borrow_span)
-            })?;
+            let (i, d) = self
+                .lookup_var_with_depth(name)
+                .ok_or_else(|| self.unknown_binding(&name, borrow_span))?;
             (i.clone(), d)
         };
         if is_mut {

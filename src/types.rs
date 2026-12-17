@@ -35,6 +35,7 @@ pub enum Type {
     Channel(Box<Type>),
     Mutex(Box<Type>),
     Tensor,
+    DenseModel,
     Tape,
     Var,
     DynTrait(String),
@@ -84,6 +85,7 @@ impl Type {
             | Type::Channel(_)
             | Type::Mutex(_)
             | Type::Tensor
+            | Type::DenseModel
             | Type::Tape
             | Type::DynTrait(_)
             | Type::Struct(_)
@@ -139,6 +141,7 @@ impl Type {
             | Type::Channel(_)
             | Type::Mutex(_)
             | Type::Tensor
+            | Type::DenseModel
             | Type::Tape => true,
             Type::Struct(name) => structs
                 .get(name)
@@ -200,6 +203,7 @@ impl Type {
             Type::Channel(inner) => format!("Channel_{}", inner.mangle_c_ident()),
             Type::Mutex(inner) => format!("Mutex_{}", inner.mangle_c_ident()),
             Type::Tensor => "Tensor".to_string(),
+            Type::DenseModel => "DenseModel".to_string(),
             Type::Tape => "Tape".to_string(),
             Type::Var => "Var".to_string(),
             Type::DynTrait(t) => format!("Dyn_{}", sanitize_c_ident(t)),
@@ -311,6 +315,7 @@ impl fmt::Display for Type {
             Type::Channel(inner) => write!(f, "Channel[{}]", inner),
             Type::Mutex(inner) => write!(f, "Mutex[{}]", inner),
             Type::Tensor => write!(f, "Tensor"),
+            Type::DenseModel => write!(f, "DenseModel"),
             Type::Tape => write!(f, "Tape"),
             Type::Var => write!(f, "Var"),
             Type::DynTrait(t) => write!(f, "dyn {}", t),

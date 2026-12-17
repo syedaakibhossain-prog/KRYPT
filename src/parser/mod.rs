@@ -62,7 +62,8 @@ impl<'a> Parser<'a> {
             Err(Diagnostic::error(
                 format!("expected {}, found {:?}", what, self.current().kind),
                 self.current().span,
-            ))
+            )
+            .with_code("K0101"))
         }
     }
 
@@ -76,7 +77,8 @@ impl<'a> Parser<'a> {
             _ => Err(Diagnostic::error(
                 format!("expected {}, found {:?}", what, tok.kind),
                 tok.span,
-            )),
+            )
+            .with_code("K0101")),
         }
     }
 }

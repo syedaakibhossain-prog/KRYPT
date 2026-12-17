@@ -21,7 +21,7 @@ impl<'a> Codegen<'a> {
         }
     }
 
-    pub(super) fn emit_vec_f64_ptr_arg(&mut self, arg: &Expr) -> String {
+    pub(super) fn emit_tensor_vec_ptr_arg(&mut self, arg: &Expr) -> String {
         let ty = self.expr_type(arg);
         let c_expr = self.emit_expr_nomove(arg);
         if matches!(ty, Type::Ref { .. }) {
@@ -32,7 +32,7 @@ impl<'a> Codegen<'a> {
         ) {
             format!("(&({}))", c_expr)
         } else {
-            let vty = Type::Vec(Box::new(Type::F64));
+            let vty = ty;
             let tmp = self.fresh_tmp("vtmp");
             self.line(&format!("{} {} = {};", c_type(&vty), tmp, c_expr));
             self.register_temp_owned(tmp.clone(), vty);
@@ -46,59 +46,62 @@ impl<'a> Codegen<'a> {
         bname: &str,
         args: &[Expr],
     ) -> Option<String> {
+        let is_f32 = bname.ends_with("_f32");
         match bname {
-            "Tensor.zeros" => {
+            "Tensor.zeros" | "Tensor.ones" | "Tensor.zeros_f32" | "Tensor.ones_f32" => {
                 let r = self.emit_expr(&args[0]);
                 let c = self.emit_expr(&args[1]);
+                let init = if bname.starts_with("Tensor.ones") {
+                    "ones"
+                } else {
+                    "alloc"
+                };
                 Some(format!(
-                    "krypt_tensor_zeros((int64_t)({}), (int64_t)({}))",
-                    r, c
+                    "krypt_tensor_{init}((int64_t)({r}), (int64_t)({c}), {is_f32})"
                 ))
             }
-            "Tensor.ones" => {
-                let r = self.emit_expr(&args[0]);
-                let c = self.emit_expr(&args[1]);
-                Some(format!(
-                    "krypt_tensor_ones((int64_t)({}), (int64_t)({}))",
-                    r, c
-                ))
-            }
-            "Tensor.eye" => {
+            "Tensor.eye" | "Tensor.eye_f32" => {
                 let n = self.emit_expr(&args[0]);
-                Some(format!("krypt_tensor_eye((int64_t)({}))", n))
+                Some(format!("krypt_tensor_eye((int64_t)({n}), {is_f32})"))
             }
-            "Tensor.from_vec" => {
+            "Tensor.from_vec" | "Tensor.from_vec_f32" => {
+                let suffix = if is_f32 { "_f32" } else { "" };
                 let r = self.emit_expr(&args[0]);
                 let c = self.emit_expr(&args[1]);
-                let v = self.emit_vec_f64_ptr_arg(&args[2]);
+                let v = self.emit_tensor_vec_ptr_arg(&args[2]);
                 Some(format!(
-                    "krypt_tensor_from_vec((int64_t)({}), (int64_t)({}), {})",
+                    "krypt_tensor_from_vec{suffix}((int64_t)({}), (int64_t)({}), {})",
                     r, c, v
                 ))
             }
-            "Tensor.uniform" => {
+            "Tensor.uniform" | "Tensor.uniform_f32" => {
                 let r = self.emit_expr(&args[0]);
                 let c = self.emit_expr(&args[1]);
                 let lo = self.emit_expr(&args[2]);
                 let hi = self.emit_expr(&args[3]);
                 let seed = self.emit_expr(&args[4]);
                 Some(format!(
-                    "krypt_tensor_uniform((int64_t)({}), (int64_t)({}), (double)({}), (double)({}), (int64_t)({}))",
+                    "krypt_tensor_uniform((int64_t)({}), (int64_t)({}), (double)({}), (double)({}), (int64_t)({}), {is_f32})",
                     r, c, lo, hi, seed
                 ))
             }
-            "Tensor.randn" => {
+            "Tensor.randn" | "Tensor.randn_f32" => {
                 let r = self.emit_expr(&args[0]);
                 let c = self.emit_expr(&args[1]);
                 let seed = self.emit_expr(&args[2]);
                 Some(format!(
-                    "krypt_tensor_randn((int64_t)({}), (int64_t)({}), (int64_t)({}))",
+                    "krypt_tensor_randn((int64_t)({}), (int64_t)({}), (int64_t)({}), {is_f32})",
                     r, c, seed
                 ))
             }
             "Tensor.load" => {
                 let p = self.emit_str_like_arg(&args[0]);
                 Some(format!("krypt_tensor_load({})", p))
+            }
+            "DenseModel.new" => Some("((KryptDenseModel){0})".to_string()),
+            "DenseModel.load" => {
+                let path = self.emit_str_like_arg(&args[0]);
+                Some(format!("krypt_model_load({path})"))
             }
             "Tape.new" => Some("krypt_tape_new()".to_string()),
             _ => None,
@@ -133,8 +136,31 @@ impl<'a> Codegen<'a> {
                     ptr_expr, r, c, v
                 )
             }
+            "Tensor.is_f32" => format!("(({})->is_f32)", ptr_expr),
+            "Tensor.to_f32" | "Tensor.to_f64" => {
+                format!(
+                    "krypt_tensor_cast({}, {})",
+                    ptr_expr,
+                    bname == "Tensor.to_f32"
+                )
+            }
             "Tensor.clone" => format!("krypt_tensor_clone({})", ptr_expr),
             "Tensor.transpose" => format!("krypt_tensor_transpose({})", ptr_expr),
+            "Tensor.batch_count" => {
+                let size = self.emit_expr(&args[0]);
+                format!(
+                    "krypt_tensor_batch_count({}, (int64_t)({}))",
+                    ptr_expr, size
+                )
+            }
+            "Tensor.batch" => {
+                let index = self.emit_expr(&args[0]);
+                let size = self.emit_expr(&args[1]);
+                format!(
+                    "krypt_tensor_batch({}, (int64_t)({}), (int64_t)({}))",
+                    ptr_expr, index, size
+                )
+            }
             "Tensor.slice_rows" => {
                 let s = self.emit_expr(&args[0]);
                 let e = self.emit_expr(&args[1]);
@@ -199,6 +225,20 @@ impl<'a> Codegen<'a> {
             "Tensor.save" => {
                 let p = self.emit_str_like_arg(&args[0]);
                 format!("krypt_tensor_save({}, {})", ptr_expr, p)
+            }
+            "DenseModel.add" => {
+                let weights = self.emit_tensor_ptr_arg(&args[0]);
+                let bias = self.emit_tensor_ptr_arg(&args[1]);
+                let activation = self.emit_str_like_arg(&args[2]);
+                format!("krypt_model_add({ptr_expr}, {weights}, {bias}, {activation})")
+            }
+            "DenseModel.predict" => {
+                let input = self.emit_tensor_ptr_arg(&args[0]);
+                format!("krypt_model_predict({ptr_expr}, {input})")
+            }
+            "DenseModel.save" => {
+                let path = self.emit_str_like_arg(&args[0]);
+                format!("krypt_model_save({ptr_expr}, {path})")
             }
             "Tape.param" => {
                 let t = self.emit_tensor_ptr_arg(&args[0]);
@@ -292,9 +332,9 @@ impl<'a> Codegen<'a> {
             self.line("    for (int64_t r = 0; r < t->rows; r++) {");
             self.line("        int64_t best = 0;");
             self.line("        if (t->cols > 0) {");
-            self.line("            double mv = t->data[r * t->cols];");
+            self.line("            double mv = krypt_get(t, r * t->cols);");
             self.line("            for (int64_t c = 1; c < t->cols; c++) {");
-            self.line("                double v = t->data[r * t->cols + c];");
+            self.line("                double v = krypt_get(t, r * t->cols + c);");
             self.line("                if (v > mv) { mv = v; best = c; }");
             self.line("            }");
             self.line("        }");
@@ -310,26 +350,46 @@ impl<'a> Codegen<'a> {
             .result_types
             .contains(&(Type::Tensor, Type::Str));
 
-        if has_res_tensor && self.checked.vec_types.contains(&Type::F64) {
+        for (elem, suffix) in [(Type::F64, ""), (Type::F32, "_f32")] {
+            if !has_res_tensor || !self.checked.vec_types.contains(&elem) {
+                continue;
+            }
+            let is_f32 = elem == Type::F32;
             let rname = Type::Result(Box::new(Type::Tensor), Box::new(Type::Str)).mangle_c_ident();
-            let vf64 = Type::Vec(Box::new(Type::F64)).mangle_c_ident();
+            let vec_name = Type::Vec(Box::new(elem)).mangle_c_ident();
             self.line(&format!(
-                "static {} krypt_tensor_from_vec(int64_t rows, int64_t cols, const {}* data) {{",
-                rname, vf64
+                "static {} krypt_tensor_from_vec{suffix}(int64_t rows, int64_t cols, const {}* data) {{",
+                rname, vec_name
             ));
             self.line(&format!("    {} out;", rname));
-            self.line(
-                "    if (!krypt_tensor_valid_shape(rows, cols) || rows * cols != data->len) {",
-            );
-            self.line("        out.is_ok = false; out.data.err = \"Tensor.from_vec: shape does not match data length\"; return out;");
+            self.line(&format!(
+                "    if (!krypt_tensor_valid_shape(rows, cols, {is_f32}) || rows * cols != data->len) {{",
+            ));
+            self.line(&format!("        out.is_ok = false; out.data.err = \"Tensor.from_vec{suffix}: shape does not match data length\"; return out;"));
             self.line("    }");
-            self.line("    KryptTensor t = krypt_tensor_zeros(rows, cols);");
+            self.line(&format!(
+                "    KryptTensor t = krypt_tensor_alloc(rows, cols, {is_f32});"
+            ));
             self.line(
-                "    if (t.len > 0) memcpy(t.data, data->data, (size_t)t.len * sizeof(double));",
+                "    if (t.len > 0) memcpy(t.data, data->data, (size_t)t.len * sizeof(*data->data));",
             );
             self.line("    out.is_ok = true; out.data.ok = t; return out;");
             self.line("}");
             self.line("");
+        }
+
+        if self
+            .checked
+            .result_types
+            .contains(&(Type::DenseModel, Type::Str))
+        {
+            let rname =
+                Type::Result(Box::new(Type::DenseModel), Box::new(Type::Str)).mangle_c_ident();
+            self.emit_result_adapter(
+                &rname,
+                "krypt_model_load(const char* path)",
+                "krypt_read_model(path, &out.data.ok)",
+            );
         }
 
         if has_res_tensor {
@@ -339,7 +399,7 @@ impl<'a> Codegen<'a> {
                 rname
             ));
             self.line(&format!("    {} out;", rname));
-            self.line("    if (!krypt_tensor_valid_shape(rows, cols) || rows * cols != t->len) {");
+            self.line("    if (!krypt_tensor_valid_shape(rows, cols, t->is_f32) || rows * cols != t->len) {");
             self.line("        out.is_ok = false; out.data.err = \"Tensor.reshape: total element count mismatch\"; return out;");
             self.line("    }");
             self.line("    KryptTensor nt = krypt_tensor_clone(t);");
@@ -349,6 +409,10 @@ impl<'a> Codegen<'a> {
             self.line("");
 
             for (signature, call) in [
+                (
+                    "krypt_model_predict(const KryptDenseModel* model, const KryptTensor* input)",
+                    "krypt_dense_predict(model, input, &out.data.ok)",
+                ),
                 (
                     "krypt_tensor_load(const char* path)",
                     "krypt_read_tensor(path, &out.data.ok)",
@@ -364,6 +428,16 @@ impl<'a> Codegen<'a> {
 
         if self.checked.result_types.contains(&(Type::Unit, Type::Str)) {
             let rname = Type::Result(Box::new(Type::Unit), Box::new(Type::Str)).mangle_c_ident();
+            self.emit_result_adapter(
+                &rname,
+                "krypt_model_add(KryptDenseModel* model, const KryptTensor* weights, const KryptTensor* bias, const char* activation)",
+                "krypt_dense_add(model, weights, bias, activation)",
+            );
+            self.emit_result_adapter(
+                &rname,
+                "krypt_model_save(const KryptDenseModel* model, const char* path)",
+                "krypt_write_model(model, path)",
+            );
             self.emit_result_adapter(
                 &rname,
                 "krypt_tensor_save(const KryptTensor* t, const char* path)",

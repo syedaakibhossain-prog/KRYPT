@@ -104,6 +104,9 @@ def main() -> None:
     runtime = (ROOT / "runtime" / "README.md").read_text(encoding="utf-8")
     (BOOK_SRC / "native-runtime.md").write_text(runtime, encoding="utf-8")
 
+    benchmark = (ROOT / "benchmarks" / "results" / "report.md").read_text(encoding="utf-8")
+    (BOOK_SRC / "benchmarks.md").write_text(benchmark, encoding="utf-8")
+
     summary_lines = [
         "# Summary",
         "",
@@ -124,6 +127,7 @@ def main() -> None:
         ])
 
     summary_lines.append("- [Native C99 interface](native-runtime.md)")
+    summary_lines.append("- [Matrix benchmarks](benchmarks.md)")
     (BOOK_SRC / "SUMMARY.md").write_text("\n".join(summary_lines) + "\n", encoding="utf-8")
     print(f"Generated {len(chapter_entries)} chapters in {BOOK_SRC}")
 

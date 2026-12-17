@@ -1,0 +1,4 @@
+import calc
+
+def main():
+    println("{}", calc.twice(21))

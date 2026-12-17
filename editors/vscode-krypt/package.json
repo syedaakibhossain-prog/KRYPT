@@ -2,7 +2,7 @@
   "name": "krypt-lang",
   "displayName": "Krypt Language",
   "description": "Syntax highlighting, live LSP diagnostics, hover types, formatting, and Run/Test commands for the Krypt systems programming language (.kr)",
-  "version": "0.4.0",
+  "version": "0.9.0",
   "publisher": "krypt-lang",
   "license": "MIT",
   "icon": "icon.png",

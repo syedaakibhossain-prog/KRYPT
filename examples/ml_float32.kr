@@ -1,0 +1,27 @@
+import std.ml
+
+# Two features, two classes. Keep weights, gradients and Adam state in f32.
+def main() -> Result[(), str]:
+    let x = Tensor.from_vec_f32(4, 2, [2.0, 0.0, 0.0, 2.0, 1.0, 0.0, 0.0, 1.0])?
+    let labels = Tensor.from_vec(4, 1, [0.0, 1.0, 0.0, 1.0])?
+    let mut weights = Tensor.zeros_f32(2, 2)
+    let mut m = Tensor.zeros_f32(2, 2)
+    let mut v = Tensor.zeros_f32(2, 2)
+
+    for step in 1..21:
+        let mut tape = Tape.new()
+        let features = tape.input(&x)
+        let targets = tape.input(&labels)
+        let w = tape.param(&weights)
+        let logits = tape.matmul(features, w)
+        let loss = tape.cross_entropy_loss(logits, targets)
+        tape.backward(loss)
+        let grad = tape.grad(w)
+        assert(grad.is_f32(), "gradient matches parameter storage")
+        std.ml.adam_step(&mut weights, &grad, &mut m, &mut v, 0.1, step)
+
+    let scores = x.matmul(&weights)
+    let accuracy = std.ml.accuracy(&scores, &labels)
+    println("Training accuracy = {}, first class score = {}", accuracy, scores.at(0, 0))
+    assert(scores.is_f32() and accuracy == 1.0, "classified all training rows")
+    return Ok(())

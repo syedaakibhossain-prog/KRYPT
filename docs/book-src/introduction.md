@@ -1,10 +1,32 @@
-# Krypt (`kryptc` v0.7.0 development)
+# Krypt (`kryptc` v0.9.0)
 
 Krypt is a statically typed systems language with indentation-based syntax, ownership and lexical borrowing. The compiler generates a single C99 file and uses GCC to build a native executable. Programs can use collections, structured concurrency and tensor operations without a garbage collector.
 
 [Language guide](ch01-how-krypt-works.md) | [Specification](spec.md) | [Online book](https://syedaakibhossain-prog.github.io/KRYPT/)
 
-## Try the development compiler
+## Toolchain changes in v0.9.0
+
+The compiler now suggests nearby names and emits diagnostic codes. Editors can request document symbols, keyword and declaration completion, and same-file definition locations. The [v0.9 specification](spec.md) covers operator ordering, program entry, packages, diagnostic codes and compatibility.
+
+Try the offline dependency example from the repository root.
+
+```bash
+cargo run --locked -- run examples/packages/src/main.kr --locked
+cargo test --locked --test compatibility
+python benchmarks/run.py
+```
+
+The example prints `42`. The first `--locked` checks Cargo's lockfile. The last checks Krypt's package graph. The [published matrix benchmark](https://github.com/syedaakibhossain-prog/KRYPT/tree/benchmarks-v0.9.0/v0.9.0-benchmarks) includes a runnable snapshot, raw timings, compiler flags and source hashes.
+
+## Numerical computing in v0.8.0
+
+Store weights and gradients in four bytes per element with `Tensor.randn_f32(64, 128, 42)` or convert an existing tensor with `.to_f32()`. Existing constructors still produce `f64`. Run `cargo run --locked -- run examples/ml_float32.kr` to train a small classifier with Adam.
+
+Use `x.batch_count(size)` and `x.batch(index, size)` to train on consecutive rows, including the last partial batch. The tape now allocates gradients as the backward pass reaches each node. Try the linear regression example with `cargo run --locked -- run examples/ml_minibatch.kr`.
+
+Use `DenseModel` to save a sequence of trained dense layers and run predictions without a tape. The example `cargo run --locked -- run examples/ml_model.kr` writes `classifier.kmodel` in the working directory and checks the predictions after reloading. The matrix multiplication benchmark and measured results are in `benchmarks/`.
+
+## Try the compiler
 
 This checkout includes `std.math` and `std.stats`, two packages written in Krypt. The installer downloads a published release, which may be older. Run these commands from the repository root with Rust, Cargo and GCC on your path.
 

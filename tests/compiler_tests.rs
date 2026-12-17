@@ -1371,10 +1371,9 @@ def main():
 
 #[test]
 fn compiles_multi_module_with_colliding_names_and_handles_manifest_quotes() {
-    // Single-quote char must not panic unquote()
-    let parsed = parse_manifest("[package]\nname = \"\nversion = \"0.1.0\"").unwrap();
-    assert_eq!(parsed.name, "\"");
-    assert_eq!(parsed.version, "0.1.0");
+    // Malformed quotes now produce a line-specific error rather than a literal quote.
+    let err = parse_manifest("[package]\nname = \"\nversion = \"0.1.0\"").unwrap_err();
+    assert!(err.contains("line 2") && err.contains("unterminated"));
 
     let dir = std::env::temp_dir().join(format!("krypt_mod_collision_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -1849,6 +1848,495 @@ fn rejects_reference_escape_through_local_aliases() {
 fn slice_keeps_owner_borrowed() {
     let err = check_source("def main():\n    let mut xs = [1, 2]\n    let view: &[i64] = &xs\n    xs.push(3)\n    println(\"{}\", view.len())\n").expect_err("mutated a borrowed vector");
     assert!(err.message.contains("borrow"), "{err}");
+}
+
+#[test]
+fn dense_model_round_trip_and_invalid_files() {
+    let path = std::env::temp_dir().join(format!("krypt_model_{}.kmodel", std::process::id()));
+    let file = path.to_string_lossy().replace('\\', "/");
+    let src = include_str!("../examples/ml_model.kr").replace("classifier.kmodel", &file);
+    let out = compile_and_run("dense_model", &src);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let valid = std::fs::read(&path).unwrap();
+    assert_eq!(&valid[..8], b"KDENSE01");
+    assert_eq!(valid[8], 3);
+    assert_eq!(&valid[9..17], b"KTENSOR2");
+    let mut bad_activation = valid.clone();
+    bad_activation[8] = 99;
+    let mut trailing = valid.clone();
+    trailing.push(42);
+    let mut invalid_dims = valid.clone();
+    invalid_dims[17..25].copy_from_slice(&(-1_i64).to_ne_bytes());
+    let mut mismatched = valid.clone();
+    // The second matrix keeps its six elements but has the wrong input width.
+    let weight_offset = 8 + 1 + 24 + 6 * 4 + 24 + 3 * 4 + 1 + 8;
+    mismatched[weight_offset..weight_offset + 8].copy_from_slice(&2_i64.to_ne_bytes());
+    mismatched[weight_offset + 8..weight_offset + 16].copy_from_slice(&3_i64.to_ne_bytes());
+    let mut code = String::from("def main():\n");
+    let mut bad_paths = Vec::new();
+    for (i, bytes) in [
+        b"anything".to_vec(),
+        b"KDENSE01\0".to_vec(),
+        bad_activation,
+        invalid_dims,
+        mismatched,
+        valid[..valid.len() - 2].to_vec(),
+        valid[..valid.len() - 1].to_vec(),
+        trailing,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let bad = path.with_extension(format!("bad{i}"));
+        std::fs::write(&bad, bytes).unwrap();
+        let name = bad.to_string_lossy().replace('\\', "/");
+        code.push_str(&format!("    let result{i} = DenseModel.load(\"{name}\")\n    assert(result{i}.is_err(), \"bad model {i}\")\n"));
+        bad_paths.push(bad);
+    }
+    let out = compile_and_run("dense_bad_files", &code);
+    for p in bad_paths {
+        let _ = std::fs::remove_file(p);
+    }
+    let _ = std::fs::remove_file(path);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn dense_model_validates_shapes_and_owns_snapshots() {
+    let src = r#"
+def main() -> Result[(), str]:
+    let mut model = DenseModel.new()
+    let mut w = Tensor.eye(2)
+    let mut b = Tensor.ones(1, 2)
+    let x = Tensor.ones_f32(3, 2)
+    let empty = model.predict(&x)
+    assert(empty.is_err(), "empty")
+    let invalid = model.add(&w, &b, "unsupported")
+    assert(invalid.is_err(), "activation")
+    let bad_bias = model.add(&w, &w, "linear")
+    assert(bad_bias.is_err(), "bias")
+    model.add(&w, &b, "linear")?
+    let wrong = model.add(&b, &b, "relu")
+    assert(wrong.is_err(), "layer width")
+    let wrong_x = model.predict(&Tensor.ones(1, 3))
+    assert(wrong_x.is_err(), "input width")
+    w.set(0, 0, 9.0)
+    b.set(0, 0, 8.0)
+    let p = model.predict(&x)?
+    assert(not p.is_f32() and p.sum() == 12.0, "model owns weights and bias")
+    let eye = Tensor.eye_f32(2)
+    let zeros = Tensor.zeros_f32(1, 2)
+    model.add(&eye, &zeros, "relu")?
+    model.add(&eye, &zeros, "sigmoid")?
+    let next = model.predict(&x)?
+    assert(next.at(0, 0) > 0.8807 and next.at(0, 0) < 0.8809, "sigmoid")
+    assert(p.sum() == 12.0, "independent predictions")
+    return Ok(())
+"#;
+    let out = compile_and_run("dense_validate", src);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn dense_model_requires_ownership_and_mutable_add() {
+    for stmt in [
+        "let result = model.add(&w, &w, \"linear\")",
+        "let result = model.predict(1)",
+        "let result = DenseModel.load(1)",
+        "let other = model\n    let result = model.predict(&w)",
+    ] {
+        let src = format!("def main():\n    let model = DenseModel.new()\n    let w = Tensor.eye(1)\n    {stmt}\n");
+        assert!(check_source(&src).is_err(), "accepted {stmt}");
+    }
+}
+
+#[test]
+fn matmul_handles_precision_blocks_tails_and_empty_shapes() {
+    let c = concat!(
+        "#include <assert.h>\n#include <inttypes.h>\n#include <math.h>\n",
+        "#include <stdbool.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n",
+        include_str!("../runtime/ml.h"),
+        r#"
+int main(void) {
+    const int widths[] = {0, 1, 7, 10, 63, 64, 65, 128, 131};
+    for (int type = 0; type < 4; type++)
+    for (int m = 0; m <= 5; m++)
+    for (int k = 0; k <= 9; k += 9)
+    for (size_t t = 0; t < sizeof(widths)/sizeof(widths[0]); t++) {
+        int n = widths[t];
+        KryptTensor a = krypt_tensor_uniform(m, k, -1, 1, 17, type & 1);
+        KryptTensor b = krypt_tensor_uniform(k, n, -1, 1, 42, type & 2);
+        KryptTensor y = krypt_tensor_matmul(&a, &b);
+        assert(y.rows == m && y.cols == n && y.is_f32 == (type == 3));
+        for (int i = 0; i < m; i++) for (int j = 0; j < n; j++) {
+            double ref = 0;
+            for (int p = 0; p < k; p++)
+                ref += krypt_get(&a, i*k+p) * krypt_get(&b, p*n+j);
+            assert(fabs(krypt_get(&y, i*n+j) - ref) < (y.is_f32 ? 1e-6 : 1e-12));
+        }
+        krypt_drop_Tensor(&a);
+        krypt_drop_Tensor(&b);
+        krypt_drop_Tensor(&y);
+    }
+    return 0;
+}
+"#
+    );
+    let out = compile_c_and_run("matmul_tails", c);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn float32_training_with_adam() {
+    let out = compile_and_run("float32_adam", include_str!("../examples/ml_float32.kr"));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn float32_storage_conversions_and_mixed_operations() {
+    let src = r#"
+import std.ml
+
+def main() -> Result[(), str]:
+    let data: Vec[f32] = [1.0, 2.0, 3.0, 4.0]
+    let a = Tensor.from_vec_f32(2, 2, &data)?
+    let eye = Tensor.eye_f32(2)
+    let normal = Tensor.randn_f32(1, 3, 42)
+    let expected = Tensor.randn(1, 3, 42).to_f32()
+    let random = Tensor.uniform_f32(3, 1, -1.0, 1.0, 43)
+    assert(eye.is_f32() and eye.sum() == 2.0, "identity")
+    assert(normal.is_f32() and std.ml.mse(&normal, &expected) == 0.0, "seeded normal")
+    assert(random.is_f32() and random.min() >= -1.0 and random.max() <= 1.0, "uniform")
+    let mut b = a.to_f32()
+    b.set(0, 0, 16777217.0)
+    assert(b.at(0, 0) == 16777216.0 and a.at(0, 0) == 1.0, "f32 rounding and copy")
+    let mut wide = a.to_f64()
+    wide.set(0, 0, 16777217.0)
+    let narrow = wide.to_f32()
+    assert(narrow.at(0, 0) == 16777216.0 and wide.at(0, 0) == 16777217.0, "conversion")
+    let mixed = a.add(&wide)
+    assert(not mixed.is_f32() and mixed.at(0, 0) == 16777218.0, "promote mixed addition")
+    let batch = a.batch(1, 1).transpose()
+    let flat = batch.reshape(1, 2)?
+    assert(flat.is_f32() and flat.at(0, 1) == 4.0, "shape operations")
+    let bias = Tensor.ones_f32(1, 2)
+    let z = a.mul(&a).div(&a).sub(&a).add_bias(&bias).scale(2.0)
+    assert(z.is_f32() and z.sum() == 8.0, "elementwise algebra")
+    let p = a.relu().softmax()
+    let ids = p.argmax_rows()
+    assert(p.is_f32() and ids[0] == 1 and ids[1] == 1, "softmax")
+    let rhs = Tensor.ones_f32(2, 35)
+    let product = a.matmul(&rhs)
+    assert(product.is_f32() and product.at(1, 34) == 7.0, "last matrix block")
+    let m1 = wide.matmul(&rhs)
+    let m2 = a.matmul(&wide)
+    assert(not m1.is_f32() and m1.at(0, 33) == 16777219.0, "wide left")
+    assert(not m2.is_f32() and m2.at(0, 0) == 16777223.0, "wide right")
+    let empty = Tensor.zeros_f32(0, 2)
+    let copy = empty.clone()
+    assert(copy.is_f32() and copy.len() == 0, "empty storage")
+    let mut normalized = a.clone()
+    std.ml.standardize(&mut normalized)
+    std.ml.minmax_scale(&mut normalized)
+    assert(normalized.is_f32() and normalized.sum() == 2.0, "preprocessing")
+    return Ok(())
+"#;
+    let out = compile_and_run("float32_ops", src);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn float32_gradients_follow_leaf_precision() {
+    let src = r#"
+import std.ml
+
+def main() -> Result[(), str]:
+    let mut w = Tensor.from_vec_f32(1, 2, [2.0, 3.0])?
+    let x = Tensor.ones(2, 1)
+    let y = Tensor.zeros_f32(2, 2)
+    let mut t = Tape.new()
+    let vx = t.input(&x)
+    let vw = t.param(&w)
+    let vy = t.input(&y)
+    let pred = t.matmul(vx, vw)
+    let loss = t.mse_loss(pred, vy)
+    t.backward(loss)
+    let g = t.grad(vw)
+    let dx = t.grad(vx)
+    assert(g.is_f32() and g.at(0, 0) == 2.0 and g.at(0, 1) == 3.0, "weight gradient")
+    assert(not dx.is_f32() and dx.at(1, 0) == 6.5, "input gradient")
+    t.sgd_step(&mut w, vw, 0.5)
+    assert(w.is_f32() and w.sum() == 2.5, "SGD")
+    t.zero_grad()
+    let reset = t.grad(vw)
+    assert(reset.is_f32() and reset.sum() == 0.0, "lazy gradient")
+    return Ok(())
+"#;
+    let out = compile_and_run("float32_grad", src);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn float32_persistence_uses_four_bytes_per_value() {
+    let dir = std::env::temp_dir();
+    let id = std::process::id();
+    let a = dir.join(format!("krypt_f32_{id}.ktensor"));
+    let b = dir.join(format!("krypt_f64_{id}.ktensor"));
+    let src = format!(
+        r#"
+import std.ml
+
+def main() -> Result[(), str]:
+    let t = Tensor.from_vec_f32(1, 3, [1.5, -2.5, 0.25])?
+    let wide = t.to_f64()
+    t.save("{a}")?
+    wide.save("{b}")?
+    let x = Tensor.load("{a}")?
+    let y = Tensor.load("{b}")?
+    assert(x.is_f32() and not y.is_f32(), "saved precision")
+    assert(x.rows() == 1 and x.cols() == 3 and x.at(0, 1) == -2.5, "f32 payload")
+    assert(x.sum() == y.sum(), "compatible values")
+    return Ok(())
+"#,
+        a = a.to_string_lossy().replace('\\', "/"),
+        b = b.to_string_lossy().replace('\\', "/")
+    );
+    let out = compile_and_run("float32_io", &src);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let small = std::fs::read(&a).unwrap();
+    let large = std::fs::read(&b).unwrap();
+    let _ = std::fs::remove_file(a);
+    let _ = std::fs::remove_file(b);
+    assert_eq!(&small[..8], b"KTENSOR2");
+    assert_eq!(&large[..8], b"KTENSOR1");
+    assert_eq!(small.len(), 24 + 3 * 4);
+    assert_eq!(large.len(), 24 + 3 * 8);
+    assert_eq!(&small[24..28], &1.5_f32.to_ne_bytes());
+}
+
+#[test]
+fn float32_rejects_wrong_types_and_arity() {
+    for call in [
+        "Tensor.zeros_f32(2)",
+        "Tensor.ones_f32(1.0, 2)",
+        "Tensor.from_vec_f32(1, 1, &data)",
+        "Tensor.zeros(1, 1).to_f32(1)",
+        "Tensor.zeros(1, 1).is_f32(1)",
+    ] {
+        let src = format!(
+            "import std.ml\ndef main():\n    let data: Vec[f64] = [1.0]\n    let t = {call}\n"
+        );
+        assert!(check_source(&src).is_err(), "accepted {call}");
+    }
+}
+
+#[test]
+fn ml_minibatch_training() {
+    let out = compile_and_run("ml_minibatch", include_str!("../examples/ml_minibatch.kr"));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("3 batches per epoch"));
+}
+
+#[test]
+fn ml_batch_preserves_rows_and_ownership() {
+    let src = r#"
+import std.ml
+
+def main() -> Result[(), str]:
+    let x = Tensor.from_vec(3, 2, [1.0, 2.0, 3.0, 4.0, 5.0, 6.0])?
+    assert(x.batch_count(2) == 2 and x.batch_count(3) == 1, "batch count")
+    let mut first = x.batch(0, 2)
+    assert(first.rows() == 2 and first.at(1, 1) == 4.0, "full batch")
+    first.set(0, 0, 9.0)
+    assert(x.at(0, 0) == 1.0, "independent storage")
+    let last = x.batch(1, 2)
+    assert(last.rows() == 1 and last.cols() == 2 and last.at(0, 0) == 5.0, "tail")
+    let all_rows = x.batch(0, 9223372036854775807)
+    assert(all_rows.rows() == 3, "oversized batch")
+    let empty = Tensor.zeros(0, 2)
+    assert(empty.batch_count(2) == 0, "empty dataset")
+    return Ok(())
+"#;
+    let out = compile_and_run("ml_batch", src);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn ml_batch_rejects_invalid_arguments() {
+    let program = |call: &str| {
+        format!("import std.ml\ndef main():\n    let x = Tensor.ones(3, 1)\n    let y = x.{call}\n")
+    };
+    for call in [
+        "batch_count()",
+        "batch_count(1.5)",
+        "batch(0)",
+        "batch(true, 1)",
+        "batch(0, 2.5)",
+    ] {
+        assert!(check_source(&program(call)).is_err(), "accepted {call}");
+    }
+    for (call, message) in [
+        ("batch_count(0)", "size must be positive"),
+        ("batch(0, -1)", "size must be positive"),
+        ("batch(-1, 1)", "out of bounds"),
+        ("batch(2, 2)", "out of bounds"),
+    ] {
+        let out = compile_and_run("ml_bad_batch", &program(call));
+        assert!(!out.status.success(), "accepted {call}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains(message), "{call}: {err}");
+    }
+}
+
+#[test]
+fn ml_tape_allocates_only_reachable_gradients() {
+    let c = concat!(
+        "#include <assert.h>\n#include <inttypes.h>\n#include <math.h>\n",
+        "#include <stdbool.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n",
+        include_str!("../runtime/ml.h"),
+        r#"
+int main(void) {
+    KryptTape tape = krypt_tape_new();
+    KryptTensor x = krypt_tensor_eye(2, false);
+    KryptVar a = krypt_tape_leaf(&tape, &x, true);
+    KryptVar b = krypt_tape_leaf(&tape, &x, false);
+    KryptVar unused = krypt_tape_matmul(&tape, b, b);
+    KryptVar loss = krypt_tape_ce_loss(&tape, a, b);
+    for (int64_t i = 0; i < tape.len; i++) assert(!tape.nodes[i].grad.data);
+    krypt_tape_backward(&tape, loss);
+    assert(tape.nodes[loss].grad.data && tape.nodes[a].grad.data);
+    assert(!tape.nodes[unused].grad.data && !tape.nodes[b].grad.data);
+    krypt_tape_zero_grad(&tape);
+    for (int64_t i = 0; i < tape.len; i++) assert(!tape.nodes[i].grad.data);
+    krypt_drop_Tape(&tape);
+    krypt_drop_Tensor(&x);
+    return 0;
+}
+"#
+    );
+    let out = compile_c_and_run("ml_grad_buffers", c);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn ml_lazy_gradients_reset_between_reverse_paths() {
+    let src = r#"
+import std.ml
+
+def main():
+    let mut w = Tensor.ones(2, 3)
+    let mut t = Tape.new()
+    let a = t.param(&w)
+    let b = t.input(&w)
+    let square = t.mul(a, a)
+    let other = t.add(b, b)
+    let before = t.grad(a)
+    assert(before.rows() == 2 and before.cols() == 3 and before.sum() == 0.0, "initial zero")
+    t.sgd_step(&mut w, a, 0.1)
+    assert(w.sum() == 6.0, "unused gradient")
+    t.backward(square)
+    let saved = t.grad(a)
+    assert(saved.sum() == 12.0, "shared operand")
+    t.backward(other)
+    let unused = t.grad(a)
+    let input_grad = t.grad(b)
+    assert(unused.sum() == 0.0 and input_grad.sum() == 12.0, "changed path")
+    t.zero_grad()
+    let reset = t.grad(b)
+    assert(reset.sum() == 0.0 and saved.sum() == 12.0, "reset preserves copies")
+    t.backward(square)
+    let again = t.grad(a)
+    assert(again.sum() == 12.0, "repeat backward")
+"#;
+    let out = compile_and_run("ml_lazy", src);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn ml_dense_gradient_matches_central_differences() {
+    let src = r#"
+import std.ml
+
+def main() -> Result[(), str]:
+    let x = Tensor.from_vec(2, 3, [0.3, -0.4, 0.5, 0.7, 0.2, -0.1])?
+    let mut w = Tensor.from_vec(3, 2, [0.2, 0.8, -0.3, 0.1, -0.6, 0.4])?
+    let y = Tensor.eye(2)
+    let mut t = Tape.new()
+    let vx = t.input(&x)
+    let vw = t.param(&w)
+    let vy = t.input(&y)
+    let pred = t.tanh(t.matmul(vx, vw))
+    let loss = t.mse_loss(pred, vy)
+    t.backward(loss)
+    let grad = t.grad(vw)
+    let h = 0.00001
+    for r in 0..w.rows():
+        for c in 0..w.cols():
+            let original = w.at(r, c)
+            w.set(r, c, original + h)
+            let plus = x.matmul(&w).tanh()
+            w.set(r, c, original - h)
+            let minus = x.matmul(&w).tanh()
+            w.set(r, c, original)
+            let numeric = (std.ml.mse(&plus, &y) - std.ml.mse(&minus, &y)) / (2.0 * h)
+            let error = grad.at(r, c) - numeric
+            assert(error > -0.0000001 and error < 0.0000001, "gradient mismatch")
+    return Ok(())
+"#;
+    let out = compile_and_run("ml_gradcheck", src);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 #[test]

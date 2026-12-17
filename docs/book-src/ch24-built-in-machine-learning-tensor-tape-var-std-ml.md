@@ -1,6 +1,25 @@
 # 24. Built-In Machine Learning (`Tensor`, `Tape`/`Var`, `std.ml`)
 
-The current runtime uses dense two-dimensional `f64` tensors. The scalar type `f32` exists in Krypt, but tensor storage remains `f64`. Use `Tensor` operations for a forward pass and a `Tape` when you need gradients. Import `std.ml` for the dataset, metric and optimizer functions below.
+Krypt supports dense two-dimensional tensors with `f64` or `f32` storage. Use `Tensor` operations for a forward pass and a `Tape` when you need gradients. Import `std.ml` for the dataset, metric and optimizer functions below.
+
+### Choosing tensor precision
+
+Existing constructors and CSV imports use `f64`. Append `_f32` to `zeros`, `ones`, `eye`, `uniform`, `randn` or `from_vec` to allocate four bytes per element instead of eight. `Tensor.from_vec_f32` accepts a `Vec[f32]` or a borrow of one. An inline vector of float literals gets the expected type automatically.
+
+```krypt
+def main() -> Result[(), str]:
+    let x = Tensor.from_vec_f32(1, 2, [0.25, 0.75])?
+    let weights = Tensor.randn_f32(2, 10, 42).scale(0.05)
+    let scores = x.matmul(&weights)
+    assert(scores.is_f32(), "both inputs use f32")
+    return Ok(())
+```
+
+Use `to_f32()` and `to_f64()` to convert a tensor. Each returns an independent copy. Converting to `f32` can round values. Widening the result cannot restore discarded precision.
+
+Batches, activations and shape operations preserve storage precision. Mixing precisions in tensor arithmetic, bias addition or matrix multiplication gives an `f64` result. Matrix multiplication accumulates in `f64` and rounds once per output element. Scalar reads, reductions and loss values use `f64`. Each gradient matches the storage precision of its node. Optimizers keep the existing precision of each parameter and moment buffer.
+
+Run `cargo run --locked -- run examples/ml_float32.kr` to train a classifier with Float32 weights and Adam moments.
 
 ### One classification step
 
@@ -28,7 +47,7 @@ The gradient at `(0, 0)` is approximately `-0.0596015`. A gradient descent updat
 
 ### Dense 2D Matrices (`Tensor`)
 
-`Tensor` is an owned, contiguous heap-allocated `f64` matrix (`Send + Sync`, RAII auto-dropped):
+`Tensor` owns a contiguous heap allocation for its matrix and supports `Send + Sync`. Krypt releases the allocation when it drops the tensor.
 
 | Category | API | Return | Notes |
 |----------|-----|--------|-------|
@@ -40,6 +59,24 @@ The gradient at `(0, 0)` is approximately `-0.0596015`. A gradient descent updat
 | **Activations** | `.relu()`, `.sigmoid()`, `.tanh()`, `.softmax()` | `Tensor` | Numerically stable row-wise `softmax` |
 | **Reductions** | `.sum()`, `.mean()`, `.min()`, `.max()`, `.argmax_rows()` | `f64` / `Vec[i64]` | Scalar reductions and per-row argmax class IDs |
 | **Updates & I/O** | `.sub_scaled_mut(&grad, lr)`, `.save(path)`, `Tensor.load(path)` | `()`, `Result[..., str]` | In-place SGD update and binary `.ktensor` persistence |
+
+### Training in mini-batches
+
+`batch_count(size)` returns an `i64` count. Each call to `batch(index, size)` copies a consecutive group of rows into an independent tensor. With five rows and a batch size of two, the three batches contain two, two and one row. Zero rows yield zero batches. Sizes must be positive and indices start at zero. Invalid sizes or indices cause a runtime error.
+
+Keep features and labels in the same order. Use the same index and size for both tensors, and create a fresh tape per batch. For Adam, increment the step once per optimizer update.
+
+```krypt
+assert(x.rows() == y.rows(), "one label per sample")
+let size = 32
+let batches = x.batch_count(size)
+for i in 0..batches:
+    let xb = x.batch(i, size)
+    let yb = y.batch(i, size)
+    println("features = {}, labels = {}", xb.rows(), yb.rows())
+```
+
+Run `cargo run --locked -- run examples/ml_minibatch.kr` from the repository root for a complete training loop.
 
 ### Reverse-Mode Autograd (`Tape` & `Var`)
 
@@ -56,7 +93,7 @@ A `Var` is a node index in a particular tape. Keep each handle with the tape tha
 | `value(v)`, `grad(v)` | Return owned copies. Repeated calls allocate additional tensor buffers. |
 | `sgd_step(&mut w, vw, lr)` | Applies the gradient from `vw` to the original parameter `w`. |
 
-Create a fresh tape inside each training iteration. The tape stores values and gradient buffers until it is dropped. Reusing one tape and repeatedly recording operations grows the graph. For evaluation, use tensor methods directly, for example `x.matmul(&weights).add_bias(&bias).tanh()`.
+The tape retains recorded values until it is dropped. It allocates gradient buffers only as the reverse pass reaches each node. `zero_grad()` releases these buffers and keeps the graph. Reading an unallocated gradient returns a zero tensor with the original shape. For evaluation, use tensor methods directly, for example `x.matmul(&weights).add_bias(&bias).tanh()`.
 
 The following training function uses Adam for the first weight matrix and SGD for the remaining parameters. Keep the Adam moment buffers outside the loop. Run [ml_training.kr](https://github.com/syedaakibhossain-prog/KRYPT/blob/main/examples/ml_training.kr) for the complete program with progress output.
 
@@ -133,6 +170,33 @@ Add `import std.ml` in the file that calls these functions.
 
 ### Saving and restoring tensors
 
-`weights.save("weights.ktensor")?` writes one tensor. Read it with `let weights = Tensor.load("weights.ktensor")?` inside a function returning a compatible `Result`. The current `KTENSOR1` format stores an eight-byte header, two native-order `i64` dimensions and row-major `f64` values. Use matching platforms and check shapes after loading.
+`weights.save("weights.ktensor")?` writes one tensor. Read it with `let weights = Tensor.load("weights.ktensor")?` inside a function returning a compatible `Result`. The eight-byte header identifies `KTENSOR1` for `f64` or `KTENSOR2` for `f32`. It precedes two native-order `i64` dimensions and the row-major payload. Use matching platforms and check shapes after loading. For older readers, convert to `f64` before saving.
 
 To reproduce a model, keep the network definition, feature scaling and class order alongside all weight and bias files. To resume Adam training, also save the moment tensors and record the update count. A tensor file alone contains none of that additional state.
+
+### Saving a dense network and predicting
+
+A `DenseModel` stores an ordered sequence of fully connected layers. For example, a trained digit classifier with a tanh hidden layer and sigmoid outputs can bundle its existing parameters in one file.
+
+```krypt
+def export_classifier() -> Result[(), str]:
+    let w1 = Tensor.load("w1.ktensor")?
+    let b1 = Tensor.load("b1.ktensor")?
+    let w2 = Tensor.load("w2.ktensor")?
+    let b2 = Tensor.load("b2.ktensor")?
+    let mut model = DenseModel.new()
+    model.add(&w1, &b1, "tanh")?
+    model.add(&w2, &b2, "sigmoid")?
+    model.save("digits.kmodel")?
+    return Ok(())
+
+def classify(input: &Tensor) -> Result[Tensor, str]:
+    let model = DenseModel.load("digits.kmodel")?
+    return model.predict(input)
+```
+
+Each `add` copies the current weights and bias, so later training updates leave the model unchanged. Supply a weight matrix of shape `inputs × outputs`, a bias of shape `1 × outputs` and one of `"linear"`, `"relu"`, `"tanh"`, `"sigmoid"` or `"softmax"`. Match the activations used during training. For raw logits, choose `"linear"`.
+
+For repeated predictions, load once outside the loop. Pass one row per sample with the same scaling and feature order used for training. For multiclass output, call `argmax_rows()` on the returned tensor to obtain column indices. The file contains the layers and their precision. Keep feature scaling, class labels and optimizer state separately.
+
+Run `cargo run --locked -- run examples/ml_model.kr` for a self-contained example. It writes or replaces `classifier.kmodel` in the working directory and checks that the loaded model produces the same scores as the original tensor operations.

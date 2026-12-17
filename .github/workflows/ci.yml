@@ -25,7 +25,7 @@ jobs:
         run: cargo fmt --check
 
       - name: Run cargo test
-        run: cargo test --verbose
+        run: cargo test --locked --verbose
 
       - name: Check generated C ownership, concurrency and stdlib with ASan and UBSan
         if: runner.os == 'Linux'
@@ -61,3 +61,22 @@ jobs:
           cargo run -- test examples/ml_training.kr
           cargo run -- fmt --check examples/ml_training.kr
           (cd examples/modules_demo && cargo run --manifest-path ../../Cargo.toml -- run)
+
+  benchmark:
+    name: Reproduce matrix benchmarks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check numeric agreement and record timings
+        run: |
+          python3 benchmarks/run.py
+          cat target/benchmarks/report.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: matrix-benchmarks
+          path: |
+            target/benchmarks/
+            benchmarks/run.py
+            benchmarks/matmul.c
+            runtime/ml.h
+          if-no-files-found: error

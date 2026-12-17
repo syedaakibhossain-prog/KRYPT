@@ -223,6 +223,17 @@ impl Checker {
                 self.uses_ml = true;
                 Ok(Type::Tensor)
             }
+            "DenseModel" => {
+                if !args.is_empty() {
+                    return Err(Diagnostic::error(
+                        "DenseModel does not take generic arguments",
+                        span,
+                    ));
+                }
+                self.needs_math = true;
+                self.uses_ml = true;
+                Ok(Type::DenseModel)
+            }
             "Tape" => {
                 if !args.is_empty() {
                     return Err(Diagnostic::error(
