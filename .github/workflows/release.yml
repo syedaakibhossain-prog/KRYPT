@@ -1,20 +1,18 @@
-name: Publish KRYPT v0.9.0
+name: Release
+
 on:
   push:
-    branches: [release/v0.9.0]
+    tags:
+      - "v*"
 
 permissions:
-  contents: read
-
-env:
-  SOURCE_SHA: a713c99bed5c3c58b439acd40eb842c1f68efe40
+  contents: write
 
 jobs:
   build:
-    name: Build ${{ matrix.artifact }}
+    name: Release (${{ matrix.artifact }})
     runs-on: ${{ matrix.os }}
     strategy:
-      fail-fast: false
       matrix:
         include:
           - os: ubuntu-latest
@@ -28,73 +26,43 @@ jobs:
             archive: zip
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: ${{ env.SOURCE_SHA }}
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
-      - run: cargo build --release --locked
-      - name: Verify compiler and package Unix archive
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build release binary
+        run: cargo build --release --locked
+
+      - name: Package Unix archive
         if: matrix.archive == 'tar.gz'
         run: |
-          test "$(target/release/kryptc --version)" = "kryptc 0.9.0"
-          mkdir dist
-          cp target/release/kryptc README.md docs.md LICENSE dist/
+          mkdir -p dist
+          cp target/release/kryptc dist/
+          cp README.md docs.md dist/
           tar -czf "${{ matrix.artifact }}.tar.gz" -C dist .
-      - name: Verify compiler and package Windows archive
+
+      - name: Package Windows archive
         if: matrix.archive == 'zip'
         shell: pwsh
         run: |
-          if ((& ./target/release/kryptc.exe --version) -ne 'kryptc 0.9.0') { throw 'Wrong compiler version' }
-          New-Item -ItemType Directory -Path dist | Out-Null
-          Copy-Item target/release/kryptc.exe,README.md,docs.md,LICENSE dist/
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item target/release/kryptc.exe dist/
+          Copy-Item README.md, docs.md dist/
           Compress-Archive -Path dist/* -DestinationPath "${{ matrix.artifact }}.zip"
-      - uses: actions/upload-artifact@v4
+
+      - name: Upload release asset
+        uses: softprops/action-gh-release@v2
         with:
-          name: ${{ matrix.artifact }}
-          path: ${{ matrix.artifact }}.${{ matrix.archive }}
-          if-no-files-found: error
-  publish:
-    needs: build
-    permissions:
-      contents: write
+          files: ${{ matrix.artifact }}.${{ matrix.archive }}
+
+  vsix:
+    name: Release VS Code Extension (.vsix)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Build .vsix package
+        run: python3 editors/vscode-krypt/package_vsix.py
+      - name: Upload .vsix asset
+        uses: softprops/action-gh-release@v2
         with:
-          ref: ${{ env.SOURCE_SHA }}
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          path: dist
-          merge-multiple: true
-      - name: Package editor and validate archives
-        run: |
-          python3 editors/vscode-krypt/package_vsix.py
-          cp editors/vscode-krypt/krypt-lang-0.9.0.vsix dist/
-          unzip -t dist/krypt-lang-0.9.0.vsix
-          unzip -t dist/kryptc-windows-x86_64.zip
-          tar -tzf dist/kryptc-linux-x86_64.tar.gz
-          tar -tzf dist/kryptc-macos-arm64.tar.gz
-      - name: Publish stable release at the tested main commit
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
-          test "$(gh api repos/$GITHUB_REPOSITORY/commits/main --jq .sha)" = "$SOURCE_SHA"
-          cat > notes.md <<'NOTES'
-          ## KRYPT v0.9.0
-          
-          This release brings the toolchain and numerical computing updates together since v0.7.0.
-          
-          - Compiler diagnostics now include error codes and spelling suggestions. The language server adds document symbols, completion and same-file definition lookup.
-          - Local packages support transitive path dependencies, `kryptc tree`, `kryptc lock` and `--locked` builds. Malformed or unsupported manifest entries now fail with a line number.
-          - Float32 tensors, mini-batches, on-demand gradient storage and paired-row matrix multiplication support smaller training workloads. Existing Float64 tensor files remain readable.
-          - `DenseModel` saves and reloads sequential dense layers for inference. Keep optimizer state and preprocessing separately.
-          
-          ## Downloads
-          
-          Choose the archive for your operating system. Install GCC to compile Krypt programs and check the installation with `kryptc --version`. The VS Code extension is available as a separate VSIX.
-          
-          [Language specification](https://github.com/syedaakibhossain-prog/KRYPT/blob/v0.9.0/docs/SPEC.md) · [Examples](https://github.com/syedaakibhossain-prog/KRYPT/tree/v0.9.0/examples) · [Reproducible benchmarks](https://github.com/syedaakibhossain-prog/KRYPT/tree/benchmarks-v0.9.0/v0.9.0-benchmarks) · [Full changelog](https://github.com/syedaakibhossain-prog/KRYPT/compare/v0.7.0...v0.9.0)
-          NOTES
-          gh release create v0.9.0 dist/* --target "$SOURCE_SHA" --title "KRYPT v0.9.0" --notes-file notes.md --latest
+          files: editors/vscode-krypt/krypt-lang-*.vsix
