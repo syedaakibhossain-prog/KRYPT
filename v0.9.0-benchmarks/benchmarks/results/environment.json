@@ -1,0 +1,16 @@
+{
+  "compiler": "gcc (MinGW.org GCC-6.3.0-1) 6.3.0",
+  "target": "mingw32",
+  "flags": [
+    "-O2",
+    "-std=c99",
+    "-lm"
+  ],
+  "os": "Windows 19045",
+  "cpu": "Intel(R) Core(TM) i3-5005U CPU @ 2.00GHz",
+  "source_sha256_lf": {
+    "benchmarks/matmul.c": "f5a81d2b8d119876b9f67b7bbe0753dceb3f2e6d7f18253cd48f9ebb4888f3c6",
+    "runtime/ml.h": "85957a82660a1fae10e219c48300be282b1f93b440b0beb24ea09c595c321c23",
+    "benchmarks/run.py": "23fbd3c1507c1e8d403b3942ff5c1052ccfb9ec2040d3de996744f231131744c"
+  }
+}
