@@ -7,7 +7,9 @@ Keep your codebase clean and CI-verified with Krypt's zero-config formatter:
 - Normalizes CRLF to LF and strips trailing whitespace
 - Enforces 4-space indentation levels
 - Standardizes spacing around operators (`->`, `=>`, `=`, `+=`), commas, and colons while preserving strings and `#` comments verbatim
-- Verifies lexical validity before and after formatting
+- Compares the original and formatted tokens, including block indentation
+
+A comment by itself cannot close an `if` block. Likewise, the indentation of an argument inside parentheses cannot open a block. The CLI and language server use the same formatter. If a proposed edit changes the token sequence, the formatter rejects the edit for that file. Check the surrounding statement indentation and delimiters, then retry on the single file.
 
 ```bash
 # Format one file or directory in place
@@ -89,7 +91,11 @@ def main() -> i64:
 - [`examples/dyn_traits.kr`](https://github.com/syedaakibhossain-prog/KRYPT/blob/main/examples/dyn_traits.kr) — `&dyn Trait` fat-pointer vtable dispatch and `Vec[&dyn Trait]`
 - [`examples/parallel_demo.kr`](https://github.com/syedaakibhossain-prog/KRYPT/blob/main/examples/parallel_demo.kr) — Structured concurrency with `parallel:`, `spawn`, `Channel[T]`, and `Mutex[T]`
 - [`examples/ml_training.kr`](https://github.com/syedaakibhossain-prog/KRYPT/blob/main/examples/ml_training.kr) — Built-in `Tensor`, reverse-mode autograd `Tape`, Adam/SGD training, and `std.ml.accuracy`
+- [`examples/ml_float32.kr`](https://github.com/syedaakibhossain-prog/KRYPT/blob/main/examples/ml_float32.kr) - Train a classifier with Float32 parameters and Adam
+- [`examples/ml_minibatch.kr`](https://github.com/syedaakibhossain-prog/KRYPT/blob/main/examples/ml_minibatch.kr) - Train on batches including a short final batch
+- [`examples/ml_model.kr`](https://github.com/syedaakibhossain-prog/KRYPT/blob/main/examples/ml_model.kr) - Save a dense model and compare predictions after reloading
 - [`examples/modules_demo/`](https://github.com/syedaakibhossain-prog/KRYPT/tree/main/examples/modules_demo) — Multi-file `import` + `krypt.toml` project
+- [`examples/packages/`](https://github.com/syedaakibhossain-prog/KRYPT/tree/main/examples/packages) - Resolve a local dependency and verify its lockfile
 
 ### Compatibility and performance
 
@@ -105,4 +111,4 @@ Run `cargo test --locked --test compatibility` for CLI behavior, v0.8 programs a
 | v0.7.0 | Bundled source packages, shared native signatures and the versioned C99 interface. |
 | v0.8.0 | Float32 tensors, row mini-batches, on-demand gradients, numerical gradient testing, paired-row matrix multiplication, dense model serialization and inference. |
 | v0.9.0 | Coded diagnostics, editor navigation, compatibility tests, offline packages and lockfiles, reproducible matrix benchmarks and the v0.9 specification. |
-| v1.0.0 goal | Defined language semantics, compatibility commitments and documented memory safety boundaries. |
+| v1.0.0 | Source output protection, token-preserving formatting, Unicode diagnostics, lock verification and string self-append. See the [stabilization report](stabilization.md) for test coverage and open work. |

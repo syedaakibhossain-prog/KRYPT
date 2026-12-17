@@ -115,6 +115,7 @@ fn dependency_graph_is_relocatable_and_locked() {
         "def twice(n: i64) -> i64:\n    return n * 2\n",
     );
     w.rejects(&["check", "--locked"], "krypt.lock");
+    w.rejects(&["check", "--locked"], "K0401");
     w.ok(&["lock"]);
     let lock = fs::read_to_string(w.0.join("krypt.lock")).unwrap();
     assert_eq!(w.ok(&["tree"]), lock);
@@ -122,18 +123,26 @@ fn dependency_graph_is_relocatable_and_locked() {
     assert!(lock.contains("package base 1.0.0"));
     w.ok(&["lock"]);
     assert_eq!(lock, fs::read_to_string(w.0.join("krypt.lock")).unwrap());
+    let crlf = lock.replace('\n', "\r\n");
+    w.write("krypt.lock", &crlf);
     assert_eq!(w.ok(&["run", "--locked"]), "42\n");
+    assert_eq!(crlf, fs::read_to_string(w.0.join("krypt.lock")).unwrap());
     w.write(
         "lib/base/krypt.toml",
         "[package]\nname='base'\nversion='1.0.1'\n",
     );
-    w.rejects(&["check", "src/main.kr", "--locked"], "stale krypt.lock");
-    assert_eq!(lock, fs::read_to_string(w.0.join("krypt.lock")).unwrap());
+    for command in ["check", "emit-c", "build", "run", "test"] {
+        w.rejects(&[command, "src/main.kr", "--locked"], "stale krypt.lock");
+    }
+    assert_eq!(crlf, fs::read_to_string(w.0.join("krypt.lock")).unwrap());
     w.write(
         "lib/base/krypt.toml",
         "[package]\nname='base'\n[dependencies]\ncalc='../calc'\n",
     );
     w.rejects(&["lock"], "dependency cycle");
+    for command in ["tree", "lock", "check"] {
+        w.rejects(&[command], "K0401");
+    }
     w.write("lib/base/krypt.toml", "[package]\nname='other'\n");
     w.rejects(&["check"], "declares package");
 }
@@ -274,4 +283,85 @@ fn dependency_cannot_inherit_an_unrelated_app_module() {
     w.rejects(&["check"], "K0402");
     w.write("lib/src/private.kr", "def number() -> i64:\n    return 3\n");
     w.ok(&["check"]);
+}
+
+#[test]
+fn compiler_outputs_cannot_replace_sources() {
+    let w = Workspace::new("outputs");
+    let app = "import helper\ndef main():\n    println(\"{}\", helper.value())\n";
+    let helper = "def value() -> i64:\n    return 42\n";
+    w.write("src/main.kr", app);
+    w.write("src/helper.kr", helper);
+    for cmd in ["emit-c", "build"] {
+        for target in ["./src/main.kr", "src/../src/helper.kr"] {
+            w.rejects(&[cmd, "src/main.kr", "-o", target], "overwrite source");
+        }
+    }
+    assert_eq!(fs::read_to_string(w.0.join("src/main.kr")).unwrap(), app);
+    assert_eq!(
+        fs::read_to_string(w.0.join("src/helper.kr")).unwrap(),
+        helper
+    );
+    w.write("output.c", "old build");
+    w.ok(&["emit-c", "src/main.kr", "-o", "output.c"]);
+    assert!(fs::read_to_string(w.0.join("output.c"))
+        .unwrap()
+        .contains("main("));
+}
+
+#[test]
+fn unicode_lex_errors_preserve_the_complete_scalar() {
+    for (line, bad, col) in [
+        ("    😀", "😀", 5),
+        (r#"    println("é\λ")"#, "\\λ", 15),
+        ("    println(\"oops\\", "\\\n", 18),
+    ] {
+        let src = format!("def main():\n{line}\n");
+        let d = check_source(&src).unwrap_err();
+        assert_eq!(d.code, "K0100");
+        assert_eq!(&src[d.span.start..d.span.end], bad);
+        assert!(d.render("u.kr", &src).contains(&format!("u.kr:2:{col}")));
+        assert!(d.message.contains(bad));
+    }
+}
+
+#[test]
+fn formatting_preserves_nested_control_flow_and_continuations() {
+    let src = "def main():\n    if false:\n        println(\"skip\")\n  # unusual indentation\n        println(\"still skipped\")\n    println(\n\"always\"\n    )\n";
+    let formatted = kryptc::fmt::format_source(src).unwrap();
+    assert_eq!(formatted, kryptc::fmt::format_source(&formatted).unwrap());
+    let w = Workspace::new("format");
+    w.write("main.kr", &formatted);
+    assert_eq!(w.ok(&["run", "main.kr"]), "always\n");
+}
+
+#[test]
+fn v09_dense_model_wire_format() {
+    let w = Workspace::new("dense");
+    // Independently encode one linear layer: y = 2x + 1, with Float32 parameters.
+    let mut bytes = b"KDENSE01\x01".to_vec();
+    for value in [2.0_f32, 1.0] {
+        bytes.extend(b"KTENSOR2");
+        bytes.extend(1_i64.to_ne_bytes());
+        bytes.extend(1_i64.to_ne_bytes());
+        bytes.extend(value.to_ne_bytes());
+    }
+    bytes.push(0);
+    fs::write(w.0.join("old.kmodel"), &bytes).unwrap();
+    fs::write(w.0.join("short.kmodel"), &bytes[..bytes.len() - 1]).unwrap();
+    w.write(
+        "main.kr",
+        r#"def main() -> Result[(), str]:
+    let old = DenseModel.load("old.kmodel")?
+    let input = Tensor.ones_f32(1, 1)
+    let y = old.predict(&input)?
+    assert(y.is_f32() and y.at(0, 0) == 3.0, "v0.9 inference")
+    old.save("new.kmodel")?
+    let short = DenseModel.load("short.kmodel")
+    assert(short.is_err(), "missing terminator")
+    return Ok(())
+"#,
+    );
+    w.ok(&["run", "main.kr"]);
+    assert_eq!(fs::read(w.0.join("new.kmodel")).unwrap(), bytes);
 }

@@ -1,4 +1,4 @@
-# KRYPT native runtime
+# KRYPT v1.0.0 native runtime
 
 ## C99 interface v1
 

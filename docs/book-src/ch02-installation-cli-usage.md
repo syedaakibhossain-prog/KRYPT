@@ -2,7 +2,18 @@
 
 ### Choose a compiler version
 
-For the exact behavior in this guide, run `cargo run --locked -- --version` from this checkout. Replace `kryptc` in any command below with `cargo run --locked --` to use that compiler without changing your installation. The release downloads may contain an earlier version.
+The installer fetches a published build. A source checkout can be ahead of that build. Compare the two versions from the repository root.
+
+```bash
+kryptc --version
+cargo run --locked -- --version
+```
+
+The first command looks up the compiler on your `PATH`. The second builds and runs the checkout with Cargo. A compiler built from the v1.0.0 manifest prints `kryptc 1.0.0`. A `-dev` suffix identifies a development build. If you only have a checkout, skip the first command.
+
+To try an example without changing your installation, use `cargo run --locked -- run examples/hello.kr` from the repository root. For a standalone project outside the repository, install the compiler using one of the options below.
+
+If Cargo reports that `Cargo.lock` needs updating, compare the `kryptc` package version there with `Cargo.toml`. After an intentional version change, run `cargo check` in the compiler repository, review the lockfile diff and retry with `--locked`. A Krypt application's `krypt.lock` tracks a separate set of packages.
 
 ### Prerequisites
 
@@ -75,6 +86,7 @@ Rebuild the compiler after changing a bundled package or a runtime header. Their
 | `kryptc init [name]` | Scaffolds a new project (`krypt.toml`, `src/main.kr`, `.gitignore`) |
 | `kryptc tree` | Print the resolved local package graph |
 | `kryptc lock` | Record the graph in `krypt.lock` |
+| `kryptc <command> [file.kr] --locked` | Require a matching package graph for `check`, `emit-c`, `build`, `run` or `test` |
 | `kryptc check [file.kr]` | Type-checks and borrow-checks `<file.kr>` (or `krypt.toml` entry if omitted) |
 | `kryptc emit-c [file.kr] [-o out.c]` | Prints or writes the generated ISO C99 source code |
 | `kryptc build [file.kr] [-o out]` | Compiles to a native executable via `gcc` (linking `krypt.toml` libs/flags) |
@@ -87,8 +99,8 @@ Rebuild the compiler after changing a bundled package or a runtime header. Their
 During compiler development inside the repository, invoke commands through Cargo with `--`:
 
 ```bash
-cargo run -- run examples/v02_showcase.kr
-cargo run -- check examples/ownership.kr
-cargo run -- test examples/hashmap_and_tests.kr
-cargo run -- fmt --check examples/dyn_traits.kr
+cargo run --locked -- run examples/v02_showcase.kr
+cargo run --locked -- check examples/ownership.kr
+cargo run --locked -- test examples/hashmap_and_tests.kr
+cargo run --locked -- fmt --check examples/dyn_traits.kr
 ```

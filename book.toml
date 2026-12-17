@@ -1,7 +1,7 @@
 [book]
-title = "The Krypt Programming Language"
+title = "The Krypt Programming Language (v1.0.0)"
 authors = ["Syed Aakib Hossain"]
-description = "Official documentation for Krypt (kryptc) — a systems programming language inspired by Rust and Python."
+description = "Official documentation for Krypt v1.0.0 and its compiler, kryptc."
 language = "en"
 src = "docs/book-src"
 

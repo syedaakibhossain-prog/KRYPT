@@ -1,4 +1,4 @@
-# Krypt VS Code Extension
+# Krypt VS Code Extension v1.0.0
 
 Full IDE support for Krypt (`.kr`) files in Visual Studio Code:
 
@@ -9,14 +9,16 @@ Full IDE support for Krypt (`.kr`) files in Visual Studio Code:
 
 ## Install as `.vsix` (Recommended)
 
-Build the `.vsix` package (requires Python 3 or Node `vsce`):
+From the repository root, build the extension with Python 3 and install it with the VS Code CLI.
 
 ```bash
 python3 editors/vscode-krypt/package_vsix.py
-code --install-extension editors/vscode-krypt/krypt-lang-0.9.0.vsix
+code --install-extension editors/vscode-krypt/krypt-lang-1.0.0.vsix
 ```
 
-Or in VS Code / Antigravity: open the **Extensions** view (`Ctrl+Shift+X`) → **`...`** menu → **Install from VSIX...** → select `editors/vscode-krypt/krypt-lang-0.9.0.vsix`.
+To install through VS Code or Antigravity, open **Extensions** (`Ctrl+Shift+X`), choose **Install from VSIX...** from the **...** menu and select `editors/vscode-krypt/krypt-lang-1.0.0.vsix`.
+
+The extension runs the compiler separately. Run `kryptc --version` in your terminal to check for `kryptc 1.0.0`. If the editor uses a different installation, set `krypt.serverPath` to the intended executable and run **Krypt: Restart Language Server**.
 
 ## Configuration Settings
 

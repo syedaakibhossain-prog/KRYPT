@@ -20,6 +20,21 @@ let view: str = owned.as_str()                # String -> str (borrowed view)
 println("{} (len={})", view, owned.len())
 ```
 
+### Appending a string to itself
+
+In v1.0.0, the suffix passed to `push_str` can come from the destination itself. Save this program as `repeat.kr` and run `kryptc run repeat.kr`.
+
+```krypt
+def main():
+    let mut word = String.from("kr")
+    word.push_str(word.as_str())
+    println("{} ({} bytes)", word.as_str(), word.len())
+```
+
+The output is `krkr (4 bytes)`. The first `as_str()` supplies the text to append. If the buffer needs to grow, the runtime copies both parts before releasing the old storage. If the buffer has room, it handles the overlapping copy in place.
+
+The second `as_str()` reads the updated buffer. A view does not own a snapshot. To preserve the original text across a mutation, make an independent copy with `let original = word.clone()` before appending. Lengths count bytes, so a UTF-8 character can contribute more than one byte.
+
 ### Complete `String` & `str` Method Reference
 
 | Call | Receiver | Return Type | Description |

@@ -200,3 +200,9 @@ Each `add` copies the current weights and bias, so later training updates leave 
 For repeated predictions, load once outside the loop. Pass one row per sample with the same scaling and feature order used for training. For multiclass output, call `argmax_rows()` on the returned tensor to obtain column indices. The file contains the layers and their precision. Keep feature scaling, class labels and optimizer state separately.
 
 Run `cargo run --locked -- run examples/ml_model.kr` for a self-contained example. It writes or replaces `classifier.kmodel` in the working directory and checks that the loaded model produces the same scores as the original tensor operations.
+
+### Checking a model after a compiler upgrade
+
+Keep the original model and a fixed input batch. Record the old compiler's output shape, precision, class scores and predicted classes. Load the same file with the new compiler, apply the same preprocessing and compare the scores before checking the winning class. Two different score vectors can produce the same class.
+
+The compatibility test `v09_dense_model_wire_format` uses a one-layer Float32 model with weight 2 and bias 1. For input 1 it expects 3. It also checks that saving preserves the file bytes on the same host and that a file missing its final terminator returns an error. The [KRYPT Vision comparison](stabilization.md) exercises a larger network and fresh training runs.

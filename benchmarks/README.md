@@ -1,4 +1,4 @@
-# Dense matrix multiplication benchmark
+# Krypt v1.0.0 dense matrix multiplication benchmark
 
 To build the C harness directly, run these commands from the repository root after creating the Cargo target directory with `cargo build --locked`.
 

@@ -1,6 +1,8 @@
 # 14. Compiler Diagnostics & Common Errors
 
-A diagnostic includes a file, line, column and source span. In a loop the move and its later use can point to the same line. For example, this call consumes `s` during the first iteration.
+Source diagnostics include a file, line, column and source span. The CLI counts lines and Unicode scalar values from one. Editors using `kryptc lsp` count lines and UTF-16 code units from zero. An emoji can occupy one CLI column and two editor units. For a lexical error (`K0100`), v1.0.0 highlights the complete unexpected character or escape, including an invalid escape such as `\λ`.
+
+In a loop the move and its later use can point to the same line. For example, this call consumes `s` during the first iteration.
 
 ```krypt
 def consume(s: String):

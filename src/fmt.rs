@@ -1,16 +1,35 @@
 use crate::lexer;
 use crate::span::Diagnostic;
+use crate::token::TokenKind;
 
 pub fn format_source(source: &str) -> Result<String, Diagnostic> {
-    // Ensure input is lexically valid before formatting
-    lexer::lex(source)?;
+    let original = lexer::lex(source)?;
+    // Comments and continued expressions may use arbitrary indentation. Only
+    // the first token of a logical line can establish a new block width.
+    let mut start = true;
+    let mut statements = original
+        .iter()
+        .filter_map(|token| match token.kind {
+            TokenKind::Newline => {
+                start = true;
+                None
+            }
+            TokenKind::Indent | TokenKind::Dedent | TokenKind::Eof => None,
+            _ if start => {
+                start = false;
+                Some(token.span.line)
+            }
+            _ => None,
+        })
+        .peekable();
 
     let normalized = source.replace("\r\n", "\n");
     let mut out_lines: Vec<String> = Vec::new();
     let mut indent_stack: Vec<usize> = vec![0];
+    let mut continuation = Vec::new();
     let mut blank_run = 0usize;
 
-    for raw_line in normalized.lines() {
+    for (index, raw_line) in normalized.lines().enumerate() {
         let trimmed_end = raw_line.trim_end();
         if trimmed_end.trim().is_empty() {
             if !out_lines.is_empty() && blank_run == 0 {
@@ -24,19 +43,21 @@ pub fn format_source(source: &str) -> Result<String, Diagnostic> {
         let leading = trimmed_end.bytes().take_while(|&b| b == b' ').count();
         let body = &trimmed_end[leading..];
 
-        let cur = *indent_stack.last().unwrap_or(&0);
-        if leading > cur {
-            indent_stack.push(leading);
-        } else if leading < cur {
-            while let Some(&top) = indent_stack.last() {
-                if top > leading {
-                    indent_stack.pop();
-                } else {
-                    break;
-                }
+        let level = if statements.next_if_eq(&(index + 1)).is_some() {
+            update_indent(&mut indent_stack, leading);
+            continuation.clear();
+            indent_stack.len() - 1
+        } else if body.starts_with('#') {
+            indent_stack.partition_point(|&width| width < leading)
+        } else {
+            let base = *indent_stack.last().unwrap();
+            if leading > base {
+                update_indent(&mut continuation, leading);
+            } else {
+                continuation.clear();
             }
-        }
-        let level = indent_stack.len().saturating_sub(1);
+            indent_stack.len() - 1 + continuation.len()
+        };
         let formatted_body = if body.starts_with('#') {
             body.to_string()
         } else {
@@ -54,8 +75,27 @@ pub fn format_source(source: &str) -> Result<String, Diagnostic> {
     if !result.is_empty() {
         result.push('\n');
     }
-    lexer::lex(&result)?;
+    let formatted = lexer::lex(&result)?;
+    if original
+        .iter()
+        .map(|t| &t.kind)
+        .ne(formatted.iter().map(|t| &t.kind))
+    {
+        return Err(Diagnostic::error(
+            "formatting would change program tokens or block structure",
+            Default::default(),
+        ));
+    }
     Ok(result)
+}
+
+fn update_indent(stack: &mut Vec<usize>, width: usize) {
+    while stack.last().is_some_and(|&top| top > width) {
+        stack.pop();
+    }
+    if stack.last() != Some(&width) {
+        stack.push(width);
+    }
 }
 
 fn format_line_body(line: &str) -> String {

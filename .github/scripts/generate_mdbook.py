@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate mdBook source chapters from README.md, docs.md, docs/SPEC.md, and runtime/README.md."""
+"""Generate the mdBook introduction, language guide and reference pages."""
 
 from pathlib import Path
 import re
@@ -55,6 +55,7 @@ def rewrite_links(text: str, first_chapter: str) -> str:
     pages = {
         "docs.md": first_chapter,
         "docs/SPEC.md": "spec.md",
+        "docs/STABILIZATION.md": "stabilization.md",
         "runtime/README.md": "native-runtime.md",
     }
 
@@ -65,7 +66,7 @@ def rewrite_links(text: str, first_chapter: str) -> str:
         kind = "tree" if path.endswith("/") else "blob"
         return f"]({REPO}/{kind}/main/{path.rstrip('/')})"
 
-    return re.sub(r"\]\(((?:examples|editors|runtime|stdlib|src|tests|\.github)/[\w./-]*|docs\.md|docs/SPEC\.md)\)", replace, text)
+    return re.sub(r"\]\(((?:examples|editors|runtime|stdlib|src|tests|\.github|docs)/[\w./-]*|docs\.md)\)", replace, text)
 
 
 def main() -> None:
@@ -101,6 +102,9 @@ def main() -> None:
     if spec_path.exists():
         (BOOK_SRC / "spec.md").write_text(spec_path.read_text(encoding="utf-8"), encoding="utf-8")
 
+    audit = (ROOT / "docs" / "STABILIZATION.md").read_text(encoding="utf-8")
+    (BOOK_SRC / "stabilization.md").write_text(audit.replace("](SPEC.md)", "](spec.md)"), encoding="utf-8")
+
     runtime = (ROOT / "runtime" / "README.md").read_text(encoding="utf-8")
     (BOOK_SRC / "native-runtime.md").write_text(runtime, encoding="utf-8")
 
@@ -127,6 +131,7 @@ def main() -> None:
         ])
 
     summary_lines.append("- [Native C99 interface](native-runtime.md)")
+    summary_lines.append("- [v1.0.0 stabilization report](stabilization.md)")
     summary_lines.append("- [Matrix benchmarks](benchmarks.md)")
     (BOOK_SRC / "SUMMARY.md").write_text("\n".join(summary_lines) + "\n", encoding="utf-8")
     print(f"Generated {len(chapter_entries)} chapters in {BOOK_SRC}")

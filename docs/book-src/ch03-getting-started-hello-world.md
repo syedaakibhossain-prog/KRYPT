@@ -27,13 +27,21 @@ Hello, Krypt!
 # Type-check and borrow-check only (fast feedback)
 kryptc check hello.kr
 
-# Build a native executable named 'hello' (or 'hello.exe' on Windows)
+# Build and run on Linux or macOS
 kryptc build hello.kr -o hello
 ./hello
 
-# Inspect the generated ISO C99
-kryptc emit-c hello.kr
+# Save the generated ISO C99 for inspection
+kryptc emit-c hello.kr -o hello.c
 ```
+
+In Windows PowerShell, use `kryptc build hello.kr -o hello.exe` and run `.\hello.exe`.
+
+### Choosing an output path
+
+In v1.0.0, `build` and `emit-c` compare an existing output path with the canonical paths of the entry file and its imports. For example, if `src/main.kr` imports `src/math.kr`, an output of `src/../src/math.kr` triggers `refusing to overwrite source file`. Give the output a distinct name such as `build/main.c` and create the directory first.
+
+This check covers the sources loaded for this compilation. A different hard link to the same file can have a different canonical path. Other existing files can still be overwritten. Omit `-o` from `emit-c` to print the C source directly.
 
 ### Entry Point (`main`) Rules
 

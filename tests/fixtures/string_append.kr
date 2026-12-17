@@ -1,0 +1,13 @@
+def main():
+    let mut word = String.from("krypt")
+    word.push_str(word.as_str())
+    assert(word.as_str() == "kryptkrypt", "self append after growth")
+    word.push_str(word.as_str())
+    assert(word.as_str() == "kryptkryptkryptkrypt", "self append in place")
+    for i in 0..1000:
+        word.push_str("!")
+    assert(word.len() == 1020, "repeated growth")
+    let mut empty = String.from("")
+    empty.push_str(empty.as_str())
+    assert(empty.len() == 0, "empty append")
+    println("append ok")

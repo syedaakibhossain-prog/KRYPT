@@ -1,24 +1,32 @@
-# Krypt (`kryptc` v0.9.0)
+# Krypt v1.0.0
 
 Krypt is a statically typed systems language with indentation-based syntax, ownership and lexical borrowing. The compiler generates a single C99 file and uses GCC to build a native executable. Programs can use collections, structured concurrency and tensor operations without a garbage collector.
 
 [Language guide](docs.md) | [Specification](docs/SPEC.md) | [Online book](https://syedaakibhossain-prog.github.io/KRYPT/)
 
-## Toolchain changes in v0.9.0
+**Version status.** This guide covers the v1.0.0 source tree. Run `kryptc --version` to identify your installed compiler. The [stabilization report](docs/STABILIZATION.md) records which builds were tested and which platform checks remain open.
 
-The compiler now suggests nearby names and emits diagnostic codes. Editors can request document symbols, keyword and declaration completion, and same-file definition locations. The [v0.9 specification](docs/SPEC.md) covers operator ordering, program entry, packages, diagnostic codes and compatibility.
+## Moving from v0.9.0 to v1.0.0
 
-Try the offline dependency example from the repository root.
+| Area | What changed | What to do |
+|---|---|---|
+| Build scripts | `build` and `emit-c` reject output paths that resolve to a loaded source file. | Send generated files to a separate build directory. |
+| Format on save | The formatter checks that tokens and block boundaries survive the edit. | Check the indentation around comments and multiline calls if formatting fails. |
+| Local packages | Package graph and lock verification errors carry `K0401`. | Inspect `kryptc tree` before refreshing a lockfile. |
+| Text processing | `String.push_str` can append the string's own view, even when the buffer grows. | Read the updated text through a fresh `.as_str()` call. |
+
+### Check an offline package
+
+From the repository root, run the bundled application against its recorded dependency graph.
 
 ```bash
 cargo run --locked -- run examples/packages/src/main.kr --locked
 cargo test --locked --test compatibility
-python benchmarks/run.py
 ```
 
 The example prints `42`. The first `--locked` checks Cargo's lockfile. The last checks Krypt's package graph. The [published matrix benchmark](https://github.com/syedaakibhossain-prog/KRYPT/tree/benchmarks-v0.9.0/v0.9.0-benchmarks) includes a runnable snapshot, raw timings, compiler flags and source hashes.
 
-## Numerical computing in v0.8.0
+## Numerical computing
 
 Store weights and gradients in four bytes per element with `Tensor.randn_f32(64, 128, 42)` or convert an existing tensor with `.to_f32()`. Existing constructors still produce `f64`. Run `cargo run --locked -- run examples/ml_float32.kr` to train a small classifier with Adam.
 
@@ -127,7 +135,7 @@ The test suite compiles generated C and requires GCC. For a tour of the compiler
 
 ## Editor Support (VS Code)
 
-Install the `.vsix` extension (syntax highlighting, live `kryptc lsp` diagnostics & hover, `kryptc fmt` formatting, and Run/Test commands) from [`editors/vscode-krypt/`](editors/vscode-krypt/README.md).
+Follow the [VS Code installation guide](editors/vscode-krypt/README.md) to build and install `krypt-lang-1.0.0.vsix`. It provides syntax highlighting, diagnostics, hover, formatting and commands to run and test Krypt programs.
 
 ## Repository layout
 
@@ -142,7 +150,7 @@ Install the `.vsix` extension (syntax highlighting, live `kryptc lsp` diagnostic
 
 ## Build the documentation
 
-Edit `README.md`, `docs.md`, `docs/SPEC.md` or `runtime/README.md`. The Pages workflow generates `docs/book-src/` from those files. To preview the book locally, install Python 3 and mdBook 0.4.40, then run the following from the repository root.
+Edit the introduction in `README.md`, the chapters in `docs.md` and the reference pages in `docs/SPEC.md`, `docs/STABILIZATION.md`, `runtime/README.md` or `benchmarks/results/report.md`. The Pages workflow regenerates `docs/book-src/` from these sources. To preview the book locally, install Python 3 and mdBook 0.4.40, then run the following from the repository root.
 
 ```bash
 python3 .github/scripts/generate_mdbook.py

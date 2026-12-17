@@ -33,4 +33,5 @@
 
 - [Language Specification](spec.md)
 - [Native C99 interface](native-runtime.md)
+- [v1.0.0 stabilization report](stabilization.md)
 - [Matrix benchmarks](benchmarks.md)

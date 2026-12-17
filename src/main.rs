@@ -100,11 +100,12 @@ fn main() {
             fail("lock and tree take no arguments");
         }
         let cwd = env::current_dir().unwrap_or_else(|e| fail(e));
-        let (dir, manifest) = manifest_at(&cwd).unwrap_or_else(|| fail("cannot find krypt.toml"));
+        let (dir, manifest) =
+            manifest_at(&cwd).unwrap_or_else(|| package_error("cannot find krypt.toml"));
         if !dir.join(&manifest.entry).is_file() {
-            fail(format!("missing project entry '{}'", manifest.entry));
+            package_error(format!("missing project entry '{}'", manifest.entry));
         }
-        let graph = project::Packages::resolve(&dir, manifest).unwrap_or_else(|e| fail(e));
+        let graph = project::Packages::resolve(&dir, manifest).unwrap_or_else(|e| package_error(e));
         if cmd == "tree" {
             print!("{}", graph.lock_text());
         } else {
@@ -118,10 +119,10 @@ fn main() {
     if args[1..].iter().any(|a| a == "--locked") {
         let file = input_path.canonicalize().unwrap_or_else(|e| fail(e));
         let (dir, m) = manifest_at(file.parent().unwrap())
-            .unwrap_or_else(|| fail("--locked requires krypt.toml"));
+            .unwrap_or_else(|| package_error("--locked requires krypt.toml"));
         project::Packages::resolve(&dir, m)
             .and_then(|p| p.verify_lock(&dir))
-            .unwrap_or_else(|e| fail(e));
+            .unwrap_or_else(|e| package_error(e));
     }
 
     match cmd {
@@ -133,7 +134,7 @@ fn main() {
             println!("OK: {} passed type and borrow checks", input_path.display());
         }
         "emit-c" => {
-            let (_, c_code) = match kryptc::compile_file_to_c(&input_path) {
+            let (loaded, c_code) = match kryptc::compile_file_to_c(&input_path) {
                 Ok(res) => res,
                 Err(msg) => {
                     eprint!("{}", msg);
@@ -141,6 +142,7 @@ fn main() {
                 }
             };
             if let Some(out_path) = out_flag {
+                protect_sources(&out_path, &loaded);
                 if let Err(e) = fs::write(&out_path, &c_code) {
                     eprintln!("error: failed to write '{}': {}", out_path.display(), e);
                     process::exit(1);
@@ -164,6 +166,7 @@ fn main() {
                     default_exe_path(&input_path)
                 }
             });
+            protect_sources(&exe_path, &out.loaded);
             build_native(
                 &out.c_code,
                 &exe_path,
@@ -216,8 +219,30 @@ fn fail(message: impl std::fmt::Display) -> ! {
     process::exit(1)
 }
 
+fn package_error(message: impl std::fmt::Display) -> ! {
+    fail(format!("{message} [K0401]"))
+}
+
 fn manifest_at(dir: &Path) -> Option<(PathBuf, KryptManifest)> {
-    project::find_manifest(dir).unwrap_or_else(|e| fail(format!("{e} [K0401]")))
+    project::find_manifest(dir).unwrap_or_else(|e| package_error(e))
+}
+
+fn protect_sources(output: &Path, program: &kryptc::loader::LoadedProgram) {
+    let target = match output.canonicalize() {
+        Ok(path) => path,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+        Err(e) => fail(format!("cannot resolve output '{}': {e}", output.display())),
+    };
+    if program.sources.files().any(|(_, file)| {
+        Path::new(&file.filename)
+            .canonicalize()
+            .is_ok_and(|path| path == target)
+    }) {
+        fail(format!(
+            "refusing to overwrite source file '{}'",
+            output.display()
+        ));
+    }
 }
 
 fn resolve_target_and_output(rest: &[String]) -> (PathBuf, Option<KryptManifest>, Option<PathBuf>) {

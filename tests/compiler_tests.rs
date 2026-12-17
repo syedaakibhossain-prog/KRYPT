@@ -2485,6 +2485,17 @@ def main():
 }
 
 #[test]
+fn executes_string_self_append() {
+    let out = compile_and_run("self_append", include_str!("fixtures/string_append.kr"));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "append ok");
+}
+
+#[test]
 fn executes_nested_ownership_cleanup() {
     let src = include_str!("fixtures/ownership_cleanup.kr");
     let out = compile_and_run("nested_ownership", src);

@@ -15,6 +15,8 @@
 
 > **Python-style logic:** Use `and`, `or`, and `not` instead of `&&`, `||`, and `!`. Logical operators require `bool` operands.
 
+Precedence controls grouping. If two function arguments have side effects that must happen in order, evaluate them in separate `let` statements before the call. The C backend does not guarantee left-to-right argument evaluation. Boolean `and` and `or` do short-circuit, so `count != 0 and total / count > 2` skips the division when `count` is zero.
+
 ### Explicit Type Casting (`as`)
 
 Krypt **never** silently converts between numeric types (like `i32` -> `i64` or `i64` -> `f64`). Always make conversions explicit with `as`:

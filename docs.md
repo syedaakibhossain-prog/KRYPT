@@ -1,8 +1,8 @@
-# The Krypt Programming Language (v0.9.0)
+# The Krypt Programming Language (v1.0.0)
 
 Krypt uses indentation, static types and ownership to compile `.kr` programs to native executables through C99. This guide describes the compiler in this checkout. Run `kryptc --version` before trying a newer feature with an installed binary.
 
-Start with chapters 2 and 3 for installation and a first program. If you are upgrading an existing project, see chapter 12 for ownership across loops, chapter 20 for per-file imports and chapter 24 for training and classification.
+Start with chapters 2 and 3 for installation and a first program. If you are upgrading from v0.9.0, see chapter 13 for string views, chapter 19 for lockfiles and chapter 22 for formatting. The [specification](docs/SPEC.md) describes the language rules. The [stabilization report](docs/STABILIZATION.md) lists the builds and platforms tested.
 
 ## Table of Contents
 
@@ -75,7 +75,18 @@ The compiler inserts cleanup for owned values as scopes exit. It checks moves ac
 
 ### Choose a compiler version
 
-For the exact behavior in this guide, run `cargo run --locked -- --version` from this checkout. Replace `kryptc` in any command below with `cargo run --locked --` to use that compiler without changing your installation. The release downloads may contain an earlier version.
+The installer fetches a published build. A source checkout can be ahead of that build. Compare the two versions from the repository root.
+
+```bash
+kryptc --version
+cargo run --locked -- --version
+```
+
+The first command looks up the compiler on your `PATH`. The second builds and runs the checkout with Cargo. A compiler built from the v1.0.0 manifest prints `kryptc 1.0.0`. A `-dev` suffix identifies a development build. If you only have a checkout, skip the first command.
+
+To try an example without changing your installation, use `cargo run --locked -- run examples/hello.kr` from the repository root. For a standalone project outside the repository, install the compiler using one of the options below.
+
+If Cargo reports that `Cargo.lock` needs updating, compare the `kryptc` package version there with `Cargo.toml`. After an intentional version change, run `cargo check` in the compiler repository, review the lockfile diff and retry with `--locked`. A Krypt application's `krypt.lock` tracks a separate set of packages.
 
 ### Prerequisites
 
@@ -148,6 +159,7 @@ Rebuild the compiler after changing a bundled package or a runtime header. Their
 | `kryptc init [name]` | Scaffolds a new project (`krypt.toml`, `src/main.kr`, `.gitignore`) |
 | `kryptc tree` | Print the resolved local package graph |
 | `kryptc lock` | Record the graph in `krypt.lock` |
+| `kryptc <command> [file.kr] --locked` | Require a matching package graph for `check`, `emit-c`, `build`, `run` or `test` |
 | `kryptc check [file.kr]` | Type-checks and borrow-checks `<file.kr>` (or `krypt.toml` entry if omitted) |
 | `kryptc emit-c [file.kr] [-o out.c]` | Prints or writes the generated ISO C99 source code |
 | `kryptc build [file.kr] [-o out]` | Compiles to a native executable via `gcc` (linking `krypt.toml` libs/flags) |
@@ -160,10 +172,10 @@ Rebuild the compiler after changing a bundled package or a runtime header. Their
 During compiler development inside the repository, invoke commands through Cargo with `--`:
 
 ```bash
-cargo run -- run examples/v02_showcase.kr
-cargo run -- check examples/ownership.kr
-cargo run -- test examples/hashmap_and_tests.kr
-cargo run -- fmt --check examples/dyn_traits.kr
+cargo run --locked -- run examples/v02_showcase.kr
+cargo run --locked -- check examples/ownership.kr
+cargo run --locked -- test examples/hashmap_and_tests.kr
+cargo run --locked -- fmt --check examples/dyn_traits.kr
 ```
 
 ---
@@ -197,13 +209,21 @@ Hello, Krypt!
 # Type-check and borrow-check only (fast feedback)
 kryptc check hello.kr
 
-# Build a native executable named 'hello' (or 'hello.exe' on Windows)
+# Build and run on Linux or macOS
 kryptc build hello.kr -o hello
 ./hello
 
-# Inspect the generated ISO C99
-kryptc emit-c hello.kr
+# Save the generated ISO C99 for inspection
+kryptc emit-c hello.kr -o hello.c
 ```
+
+In Windows PowerShell, use `kryptc build hello.kr -o hello.exe` and run `.\hello.exe`.
+
+### Choosing an output path
+
+In v1.0.0, `build` and `emit-c` compare an existing output path with the canonical paths of the entry file and its imports. For example, if `src/main.kr` imports `src/math.kr`, an output of `src/../src/math.kr` triggers `refusing to overwrite source file`. Give the output a distinct name such as `build/main.c` and create the directory first.
+
+This check covers the sources loaded for this compilation. A different hard link to the same file can have a different canonical path. Other existing files can still be overwritten. Omit `-o` from `emit-c` to print the C source directly.
 
 ### Entry Point (`main`) Rules
 
@@ -350,6 +370,8 @@ Every type in Krypt falls into one of two ownership categories: **`Copy`** (dupl
 | 8 (highest) | `f(...)`, `a.b`, `a.m(...)`, `arr[i]`, `expr?` | Calls, fields, methods, indexing, `?` |
 
 > **Python-style logic:** Use `and`, `or`, and `not` instead of `&&`, `||`, and `!`. Logical operators require `bool` operands.
+
+Precedence controls grouping. If two function arguments have side effects that must happen in order, evaluate them in separate `let` statements before the call. The C backend does not guarantee left-to-right argument evaluation. Boolean `and` and `or` do short-circuit, so `count != 0 and total / count > 2` skips the division when `count` is zero.
 
 ### Explicit Type Casting (`as`)
 
@@ -809,6 +831,21 @@ let view: str = owned.as_str()                # String -> str (borrowed view)
 println("{} (len={})", view, owned.len())
 ```
 
+### Appending a string to itself
+
+In v1.0.0, the suffix passed to `push_str` can come from the destination itself. Save this program as `repeat.kr` and run `kryptc run repeat.kr`.
+
+```krypt
+def main():
+    let mut word = String.from("kr")
+    word.push_str(word.as_str())
+    println("{} ({} bytes)", word.as_str(), word.len())
+```
+
+The output is `krkr (4 bytes)`. The first `as_str()` supplies the text to append. If the buffer needs to grow, the runtime copies both parts before releasing the old storage. If the buffer has room, it handles the overlapping copy in place.
+
+The second `as_str()` reads the updated buffer. A view does not own a snapshot. To preserve the original text across a mutation, make an independent copy with `let original = word.clone()` before appending. Lengths count bytes, so a UTF-8 character can contribute more than one byte.
+
 ### Complete `String` & `str` Method Reference
 
 | Call | Receiver | Return Type | Description |
@@ -837,7 +874,9 @@ println("{} (len={})", view, owned.len())
 
 ## 14. Compiler Diagnostics & Common Errors
 
-A diagnostic includes a file, line, column and source span. In a loop the move and its later use can point to the same line. For example, this call consumes `s` during the first iteration.
+Source diagnostics include a file, line, column and source span. The CLI counts lines and Unicode scalar values from one. Editors using `kryptc lsp` count lines and UTF-16 code units from zero. An emoji can occupy one CLI column and two editor units. For a lexical error (`K0100`), v1.0.0 highlights the complete unexpected character or escape, including an invalid escape such as `\λ`.
+
+In a loop the move and its later use can point to the same line. For example, this call consumes `s` during the first iteration.
 
 ```krypt
 def consume(s: String):
@@ -1178,7 +1217,9 @@ def main():
 
 ### Writing Safe Abstractions Over `unsafe`
 
-A best practice in systems programming is wrapping `unsafe` blocks inside small helper functions with checked preconditions, so callers remain 100% safe.
+Keep the unsafe block small enough to review. In the example above, the null check handles allocation failure. The 16-byte allocation makes offsets 0 and 1 valid. Both writes happen before the single call to `free`, which receives the original pointer. Neither pointer can be used after that call.
+
+When wrapping a C function, match the target's parameter types and calling convention. Document who owns each buffer and how long the callee may keep it. If a wrapper cannot enforce a precondition, expose that obligation to its caller through an `unsafe def`. The [native interface](runtime/README.md) gives a worked example of returning and releasing a file buffer.
 
 ### Linking External C Libraries in `krypt.toml`
 
@@ -1268,7 +1309,16 @@ kryptc lock
 kryptc run --locked
 ```
 
-Commit the lockfile and the source directories together. A changed version, path, entry or dependency edge requires an explicit lock refresh. Local source edits alone leave the graph unchanged. The same `--locked` check works with `check`, `build`, `emit-c` and `test`. Dependency manifests cannot add native compiler flags. Put required build settings in the root. The resolver reports cycles and conflicting package names without fetching anything from a network.
+The sample prints `42`. Commit the lockfile and the source directories together. A changed version, path, entry, dependency edge or root build setting requires an explicit lock refresh. The lock records the graph without hashing source files. Pin the source revision separately. Only the root manifest can supply native compiler flags.
+
+### Diagnosing a failed locked build
+
+`check`, `emit-c`, `build`, `run` and `test` accept `--locked`. They leave `krypt.lock` untouched and accept both LF and CRLF line endings. If a build fails with `K0401`, start in the directory containing the application's `krypt.toml`.
+
+1. Run `kryptc tree`. If resolution fails, fix the reported manifest, missing entry, conflicting package name or dependency cycle first.
+2. Compare the printed graph with `krypt.lock`. For example, changing `calc` from `1.0.0` to `1.0.1` changes its package record even if the source is identical.
+3. If the change was intentional, run `kryptc lock` and review the diff. Otherwise restore the expected dependency or manifest.
+4. Run `kryptc check --locked` and `kryptc run --locked`. If you now see `K0402`, check the source import and module path.
 
 ---
 
@@ -1459,7 +1509,9 @@ Keep your codebase clean and CI-verified with Krypt's zero-config formatter:
 - Normalizes CRLF to LF and strips trailing whitespace
 - Enforces 4-space indentation levels
 - Standardizes spacing around operators (`->`, `=>`, `=`, `+=`), commas, and colons while preserving strings and `#` comments verbatim
-- Verifies lexical validity before and after formatting
+- Compares the original and formatted tokens, including block indentation
+
+A comment by itself cannot close an `if` block. Likewise, the indentation of an argument inside parentheses cannot open a block. The CLI and language server use the same formatter. If a proposed edit changes the token sequence, the formatter rejects the edit for that file. Check the surrounding statement indentation and delimiters, then retry on the single file.
 
 ```bash
 # Format one file or directory in place
@@ -1541,7 +1593,11 @@ def main() -> i64:
 - [`examples/dyn_traits.kr`](examples/dyn_traits.kr) — `&dyn Trait` fat-pointer vtable dispatch and `Vec[&dyn Trait]`
 - [`examples/parallel_demo.kr`](examples/parallel_demo.kr) — Structured concurrency with `parallel:`, `spawn`, `Channel[T]`, and `Mutex[T]`
 - [`examples/ml_training.kr`](examples/ml_training.kr) — Built-in `Tensor`, reverse-mode autograd `Tape`, Adam/SGD training, and `std.ml.accuracy`
+- [`examples/ml_float32.kr`](examples/ml_float32.kr) - Train a classifier with Float32 parameters and Adam
+- [`examples/ml_minibatch.kr`](examples/ml_minibatch.kr) - Train on batches including a short final batch
+- [`examples/ml_model.kr`](examples/ml_model.kr) - Save a dense model and compare predictions after reloading
 - [`examples/modules_demo/`](examples/modules_demo/) — Multi-file `import` + `krypt.toml` project
+- [`examples/packages/`](examples/packages/) - Resolve a local dependency and verify its lockfile
 
 ### Compatibility and performance
 
@@ -1557,7 +1613,7 @@ Run `cargo test --locked --test compatibility` for CLI behavior, v0.8 programs a
 | v0.7.0 | Bundled source packages, shared native signatures and the versioned C99 interface. |
 | v0.8.0 | Float32 tensors, row mini-batches, on-demand gradients, numerical gradient testing, paired-row matrix multiplication, dense model serialization and inference. |
 | v0.9.0 | Coded diagnostics, editor navigation, compatibility tests, offline packages and lockfiles, reproducible matrix benchmarks and the v0.9 specification. |
-| v1.0.0 goal | Defined language semantics, compatibility commitments and documented memory safety boundaries. |
+| v1.0.0 | Source output protection, token-preserving formatting, Unicode diagnostics, lock verification and string self-append. See the [stabilization report](docs/STABILIZATION.md) for test coverage and open work. |
 
 ---
 
@@ -1864,3 +1920,9 @@ Each `add` copies the current weights and bias, so later training updates leave 
 For repeated predictions, load once outside the loop. Pass one row per sample with the same scaling and feature order used for training. For multiclass output, call `argmax_rows()` on the returned tensor to obtain column indices. The file contains the layers and their precision. Keep feature scaling, class labels and optimizer state separately.
 
 Run `cargo run --locked -- run examples/ml_model.kr` for a self-contained example. It writes or replaces `classifier.kmodel` in the working directory and checks that the loaded model produces the same scores as the original tensor operations.
+
+### Checking a model after a compiler upgrade
+
+Keep the original model and a fixed input batch. Record the old compiler's output shape, precision, class scores and predicted classes. Load the same file with the new compiler, apply the same preprocessing and compare the scores before checking the winning class. Two different score vectors can produce the same class.
+
+The compatibility test `v09_dense_model_wire_format` uses a one-layer Float32 model with weight 2 and bias 1. For input 1 it expects 3. It also checks that saving preserves the file bytes on the same host and that a file missing its final terminator returns an error. The [KRYPT Vision comparison](docs/STABILIZATION.md) exercises a larger network and fresh training runs.

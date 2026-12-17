@@ -286,10 +286,17 @@ impl<'a> Lexer<'a> {
                     Some(b'\\') => value.push('\\'),
                     Some(b'"') => value.push('"'),
                     Some(b'0') => value.push('\0'),
-                    Some(other) => {
+                    Some(_) => {
+                        let escape_start = self.pos - 2;
+                        let other = self.src[escape_start + 1..].chars().next().unwrap();
                         return Err(Diagnostic::error(
-                            format!("unknown escape sequence '\\{}'", other as char),
-                            Span::new(self.pos - 2, self.pos, line, self.col.saturating_sub(2)),
+                            format!("unknown escape sequence '\\{other}'"),
+                            Span::new(
+                                escape_start,
+                                escape_start + 1 + other.len_utf8(),
+                                line,
+                                col + escape_start - start,
+                            ),
                         ));
                     }
                     None => {
@@ -595,10 +602,11 @@ impl<'a> Lexer<'a> {
                     TokenKind::Gt
                 }
             }
-            other => {
+            _ => {
+                let other = self.src[start..].chars().next().unwrap();
                 return Err(Diagnostic::error(
-                    format!("unexpected character '{}'", other as char),
-                    Span::new(start, self.pos, line, col),
+                    format!("unexpected character '{other}'"),
+                    Span::new(start, start + other.len_utf8(), line, col),
                 ));
             }
         };

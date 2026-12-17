@@ -80,4 +80,13 @@ kryptc lock
 kryptc run --locked
 ```
 
-Commit the lockfile and the source directories together. A changed version, path, entry or dependency edge requires an explicit lock refresh. Local source edits alone leave the graph unchanged. The same `--locked` check works with `check`, `build`, `emit-c` and `test`. Dependency manifests cannot add native compiler flags. Put required build settings in the root. The resolver reports cycles and conflicting package names without fetching anything from a network.
+The sample prints `42`. Commit the lockfile and the source directories together. A changed version, path, entry, dependency edge or root build setting requires an explicit lock refresh. The lock records the graph without hashing source files. Pin the source revision separately. Only the root manifest can supply native compiler flags.
+
+### Diagnosing a failed locked build
+
+`check`, `emit-c`, `build`, `run` and `test` accept `--locked`. They leave `krypt.lock` untouched and accept both LF and CRLF line endings. If a build fails with `K0401`, start in the directory containing the application's `krypt.toml`.
+
+1. Run `kryptc tree`. If resolution fails, fix the reported manifest, missing entry, conflicting package name or dependency cycle first.
+2. Compare the printed graph with `krypt.lock`. For example, changing `calc` from `1.0.0` to `1.0.1` changes its package record even if the source is identical.
+3. If the change was intentional, run `kryptc lock` and review the diff. Otherwise restore the expected dependency or manifest.
+4. Run `kryptc check --locked` and `kryptc run --locked`. If you now see `K0402`, check the source import and module path.

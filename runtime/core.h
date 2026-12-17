@@ -23,13 +23,30 @@ static KryptString krypt_string_clone(const KryptString* s) {
 
 static void krypt_string_push_str(KryptString* s, const char* suffix) {
     size_t add = strlen(suffix);
-    size_t needed = (size_t)s->len + add + 1;
-    if (needed > (size_t)s->cap) {
-        size_t new_cap = needed * 2;
-        s->data = (char*)realloc(s->data, new_cap);
-        s->cap = (int64_t)new_cap;
+    size_t len = (size_t)s->len;
+    const size_t limit = SIZE_MAX < INT64_MAX ? SIZE_MAX : (size_t)INT64_MAX;
+    if (len >= limit || add > limit - len - 1) {
+        fprintf(stderr, "panic: String capacity overflow\n");
+        exit(1);
     }
-    memcpy(s->data + s->len, suffix, add + 1);
+    size_t needed = len + add + 1;
+    if (needed > (size_t)s->cap) {
+        // The suffix may be a view of this string. Keep the old allocation
+        // alive until both portions have been copied, including the NUL.
+        size_t new_cap = needed <= limit / 2 ? needed * 2 : needed;
+        char* next = (char*)malloc(new_cap);
+        if (!next) {
+            fprintf(stderr, "panic: cannot grow String\n");
+            exit(1);
+        }
+        memcpy(next, s->data, len);
+        memcpy(next + len, suffix, add + 1);
+        free(s->data);
+        s->data = next;
+        s->cap = (int64_t)new_cap;
+    } else {
+        memmove(s->data + len, suffix, add + 1);
+    }
     s->len += (int64_t)add;
 }
 

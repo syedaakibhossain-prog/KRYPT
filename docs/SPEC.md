@@ -1,6 +1,6 @@
-# Krypt Language Specification (v0.9.0)
+# Krypt Language Specification (v1.0.0)
 
-This is the versioned reference for the v0.9 language and its toolchain. Sections 1 through 8 define the specified behavior. Examples and the roadmap are informative. A compiler bug does not change the rules. The compiler build is identified by `kryptc --version`.
+This reference describes the v1.0.0 source tree and uses v0.9.0 as its compatibility baseline. Sections 1 through 8 define the specified behavior. Examples and the roadmap are informative. A compiler bug does not change the rules. Identify the compiler build with `kryptc --version`.
 
 A conforming implementation must reject an invalid program before native execution when a rule specifies a compile-time error. A runtime failure is distinct from an `Err` returned by a fallible library operation. No portable result is specified for programs that violate unsafe pointer or foreign function contracts, depend on signed integer overflow, divide integers by zero or depend on an unspecified evaluation order.
 
@@ -83,7 +83,8 @@ Statements execute in source order within a block. Boolean `and` and `or` short-
   - `Box[T]` — Owned single-value heap allocation (`Box.new(v)`, `*b`, `.into_inner()`), enabling recursive data structures.
 - **Functions & Closures**: `fn(T1, T2) -> R` first-class function values, `|x| expr` closures (with stack capture of `Copy` variables and escape checks), and higher-order `.map()`, `.filter()`, `.any()`, `.all()`, `.for_each()` on `Vec[T]` and `&[T]`.
 - **Dynamic Dispatch (`dyn Trait`)**: `&dyn Trait` and `&mut dyn Trait` fat-pointer vtable objects (`{ void* data; const VTable_Trait* vtable; }`) for object-safe `&self`/`&mut self` traits, supporting coercions from `&Concrete` / `&mut Concrete` and `Vec[&dyn Trait]`.
-- `str` is a borrowed or static string view. Both `str` and `String` support `len`, `contains`, `starts_with`, `ends_with`, `trim` and `split`. A `String` also supports `clone` and `as_str`. Appending with `push_str` requires mutable access. Lengths count bytes. The C string interface depends on NUL termination.
+- `str` is a borrowed or static string view. Both `str` and `String` support `len`, `contains`, `starts_with`, `ends_with`, `trim` and `split`. A `String` also supports `clone` and `as_str`. Lengths count bytes. The C string interface depends on NUL termination.
+- `push_str` requires mutable access. In `s.push_str(s.as_str())` the suffix is the text before the append, including when growth moves the buffer. The operation copies bytes up to the suffix's first NUL. A view into the old allocation cannot be used after reallocation. Capacity overflow or failure to allocate the larger buffer terminates the program.
 - **Built-in Machine Learning Types**: `Tensor` (owned heap 2D `f32` or `f64` matrix with RAII drop, `Send + Sync`), `Tape` (owned reverse-mode autograd graph arena, `!Send + !Sync`), and `Var` (`Copy` node handle, `!Send + !Sync`).
 - **Concurrency Types**: `JoinHandle[T]` (scoped, non-escaping linear thread handle auto-joined at `parallel:` exit or scope drop), `Channel[T]` (thread-safe MPMC blocking queue), and `Mutex[T]` (mutual-exclusion guard with `.with(|v| ...)` / `.get()` / `.set()`).
 - **Structs & Enums**: User-defined product types (`struct`) and tagged unions (`enum`), supporting generic parameters (`struct Pair[A, B]:`) and `impl` / `trait` methods. Both move by default unless borrowed via `&` / `&mut`.
@@ -234,13 +235,26 @@ The CLI prints the first compiler error with its code, source location when avai
 | K0202 | Unknown concrete function |
 | K0203 | Expected and actual types differ |
 | K0301 | Use after a move on a reachable path |
-| K0401 | Invalid package discovery or resolution |
+| K0401 | Manifest discovery, package resolution or lock verification failed |
 | K0402 | Unresolved source import |
 | K0000 | Other compiler diagnostic |
 
-### 8.3 Compatibility boundaries
+### 8.3 Source files, formatting and diagnostics
 
-The v0.9 regression suite preserves representative v0.8 source behavior, process results, tensor byte layouts, the native v1 interface and ownership diagnostics. The intentional manifest change is that malformed or unsupported entries now fail instead of being silently ignored. Run `cargo test --locked --test compatibility` for the focused contracts and `cargo test --locked` for the complete suite. Generated C names, private structures, exact diagnostic prose, native endianness and benchmark timing have no cross-platform stability guarantee.
+- Before writing an output, `build` and `emit-c` reject an existing destination whose canonical path equals the canonical path of the entry or another loaded source. The comparison does not identify separate hard links. Other existing outputs may be replaced.
+- The CLI and editor formatter compare lexer token kinds and their payloads before and after formatting. This includes logical newlines, indents and dedents. A mismatch prevents the edit for that file. Comment-only lines and physical lines inside a continued expression do not establish block widths.
+- A lexical diagnostic for an unexpected Unicode scalar covers the complete scalar. An invalid escape covers the backslash and the offending character. CLI and editor position conventions are defined in section 8.2.
+
+### 8.4 Compatibility boundaries
+
+The regression suite exercises representative earlier programs and data. Run `cargo test --locked --test compatibility` for focused checks and `cargo test --locked` for the full suite.
+
+| Area | Behavior covered | Limits |
+|---|---|---|
+| Source and CLI | Selected earlier programs, process exit codes, move diagnostics and package graphs | Programs that depend on undefined or unspecified behavior have no portable result. |
+| Native integration | The public `krypt_rt_v1.h` interface provides C99 source compatibility within v1. | Generated C names, private layouts and binary interfaces are implementation details. |
+| Persisted data | Tensor records and a v0.9 Float32 dense model are checked against independently encoded bytes. | Records use native byte order. Cross-endian loading and identical floating-point results across targets are outside this contract. |
+| Editor and tooling | Diagnostic categories, UTF-16 positions and formatting checks | Exact prose, whitespace style and performance measurements can change. |
 
 ---
 
@@ -254,4 +268,4 @@ The v0.9 regression suite preserves representative v0.8 source behavior, process
 | v0.7.0 | Bundled source packages, shared native signatures and the versioned C99 interface. |
 | v0.8.0 | Float32 tensors, row mini-batches, on-demand gradients, numerical gradient testing, paired-row matrix multiplication, dense model serialization and inference. |
 | v0.9.0 | Coded diagnostics, editor navigation, compatibility tests, offline packages and lockfiles, reproducible matrix benchmarks and the v0.9 specification. |
-| v1.0.0 goal | Defined language semantics, compatibility commitments and documented memory safety boundaries. |
+| v1.0.0 | Source output protection, token-preserving formatting, Unicode diagnostics, lock verification and string self-append. |

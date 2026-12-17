@@ -31,7 +31,9 @@ def main():
 
 ### Writing Safe Abstractions Over `unsafe`
 
-A best practice in systems programming is wrapping `unsafe` blocks inside small helper functions with checked preconditions, so callers remain 100% safe.
+Keep the unsafe block small enough to review. In the example above, the null check handles allocation failure. The 16-byte allocation makes offsets 0 and 1 valid. Both writes happen before the single call to `free`, which receives the original pointer. Neither pointer can be used after that call.
+
+When wrapping a C function, match the target's parameter types and calling convention. Document who owns each buffer and how long the callee may keep it. If a wrapper cannot enforce a precondition, expose that obligation to its caller through an `unsafe def`. The [native interface](native-runtime.md) gives a worked example of returning and releasing a file buffer.
 
 ### Linking External C Libraries in `krypt.toml`
 
