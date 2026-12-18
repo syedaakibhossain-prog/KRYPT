@@ -2213,38 +2213,88 @@ The following training function uses Adam for the first weight matrix and SGD fo
 import std.ml
 
 def train_xor() -> Result[(), str]:
-    let x = Tensor.from_vec(4, 2, [0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0])?
-    let y = Tensor.from_vec(4, 1, [0.0, 1.0, 1.0, 0.0])?
 
-    let mut w1 = Tensor.from_vec(2, 4, [0.8, -0.7, 0.5, -0.9, 0.7, 0.8, -0.6, 0.4])?
+    # XOR dataset
+    let x = Tensor.from_vec(4, 2, [
+        0.0, 0.0,
+        0.0, 1.0,
+        1.0, 0.0,
+        1.0, 1.0
+    ])?
+
+    let y = Tensor.from_vec(4, 1, [
+        0.0,
+        1.0,
+        1.0,
+        0.0
+    ])?
+
+    # Initialize weights and biases
+    let mut w1 = Tensor.from_vec(2, 4, [
+        0.8, -0.7, 0.5, -0.9,
+        0.7, 0.8, -0.6, 0.4
+    ])?
+
     let mut b1 = Tensor.zeros(1, 4)
-    let mut w2 = Tensor.from_vec(4, 1, [0.9, -0.8, 0.7, -0.6])?
+
+    let mut w2 = Tensor.from_vec(4, 1, [
+        0.9, -0.8, 0.7, -0.6
+    ])?
+
     let mut b2 = Tensor.zeros(1, 1)
 
+    # Adam optimizer state
     let mut m_w1 = Tensor.zeros(2, 4)
     let mut v_w1 = Tensor.zeros(2, 4)
 
+    # Training loop
     for epoch in 1..401:
         let mut tape = Tape.new()
+
         let vx = tape.input(&x)
         let vy = tape.input(&y)
+
         let vw1 = tape.param(&w1)
         let vb1 = tape.param(&b1)
         let vw2 = tape.param(&w2)
         let vb2 = tape.param(&b2)
 
+        # Forward propagation
         let h = tape.tanh(tape.add_bias(tape.matmul(vx, vw1), vb1))
         let out = tape.sigmoid(tape.add_bias(tape.matmul(h, vw2), vb2))
+
+        # Calculate loss
         let loss = tape.mse_loss(out, vy)
 
+        # Backpropagation
         tape.backward(loss)
+
+        # Adam update
         let gw1 = tape.grad(vw1)
         std.ml.adam_step(&mut w1, &gw1, &mut m_w1, &mut v_w1, 0.05, epoch)
+
+        # SGD updates
         tape.sgd_step(&mut b1, vb1, 0.2)
         tape.sgd_step(&mut w2, vw2, 0.2)
         tape.sgd_step(&mut b2, vb2, 0.2)
 
+    # Final evaluation
+    let hidden = x.matmul(&w1).add_bias(&b1).tanh()
+    let predictions = hidden.matmul(&w2).add_bias(&b2).sigmoid()
+
+    println("MSE = {}", std.ml.mse(&predictions, &y))
+    println("Accuracy = {}", std.ml.accuracy(&predictions, &y))
+
+    # Display predictions
+    for i in 0..4:
+        println("{} XOR {} = {}", x.at(i, 0), x.at(i, 1), predictions.at(i, 0))
+
     return Ok(())
+
+
+# Program entry point
+def main() -> Result[(), str]:
+    return train_xor()
 ```
 
 ### Cross-entropy loss
